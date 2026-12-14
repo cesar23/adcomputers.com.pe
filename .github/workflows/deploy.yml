@@ -65,7 +65,8 @@ name: 🚀 Deploy WordPress a VPS
 
 on:
   push:
-    branches: [ master ]
+    branches: [ otro ]
+#    branches: [ master ]
   workflow_dispatch:
 
 # ── Concurrencia ────────────────────────────────────────────

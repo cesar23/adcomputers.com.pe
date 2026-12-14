@@ -76,9 +76,10 @@ name: CI
 #   workflow_dispatch → botón "Run workflow" en la pestaña Actions
 on:
   push:
-    branches: [ dev, master ]
+#    branches: [ dev, master ]
+    branches: [ otro ]
   pull_request:
-    branches: [ master ]
+    branches: [ otro ]
   workflow_dispatch:
 
 # ── Concurrencia ────────────────────────────────────────────

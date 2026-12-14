@@ -88,6 +88,8 @@ npm ci --no-audit --no-fund
 
 ### Qué hace el CI
 
+Agregar exclusiones en el fichero : `.gitleaks.toml`
+
 Gitleaks **no revisa archivos, revisa commits**: las líneas que se añaden en cada commit.
 
 | Evento | Qué revisa el CI |

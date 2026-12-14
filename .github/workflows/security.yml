@@ -56,9 +56,11 @@ name: OWASP Dependency-Check
 #   Nota: GitHub puede retrasar los cron unos minutos u horas.
 on:
   push:
-    branches: [ dev ]
+#    branches: [ dev ]
+    branches: [ otro ]
   pull_request:
-    branches: [ master ]
+#    branches: [ master ]
+    branches: [ otro ]
   schedule:
     - cron: '0 2 * * 1'
   workflow_dispatch:

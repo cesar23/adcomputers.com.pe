@@ -144,7 +144,8 @@ on:
   workflow_run:
     workflows: ["🚀 Deploy WordPress a VPS"]
     types: [completed]
-    branches: [master]
+#    branches: [master]
+    branches: [otro]
   schedule:
     - cron: '0 3 * * 3'
   workflow_dispatch:
