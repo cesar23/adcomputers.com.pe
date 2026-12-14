@@ -1,0 +1,174 @@
+# .github/workflows/sonarcloud.yml
+# =============================================================
+# GitHub Actions — SonarCloud Analysis
+# -------------------------------------------------------------
+# Analiza el código PHP/JS con SonarQube Cloud (SonarCloud)
+# en cada push a master. Si termina en verde, dispara deploy.yml.
+#
+# Acción oficial: https://github.com/SonarSource/sonarqube-scan-action
+# Documentación:  https://docs.sonarsource.com/sonarqube-cloud/
+#
+# REQUISITOS PREVIOS
+#   1. Desactivar "Automatic Analysis" en SonarCloud:
+#      Proyecto → Administration → Analysis method → toggle OFF
+#      (si sigue activo, SonarCloud ignora este workflow)
+#   2. Secret en GitHub: SONAR_CLOUD_TOKEN
+#      Se genera en: SonarCloud → My Account → Security → Generate Token
+#      ⚠️ Los tokens caducan: anota la fecha de expiración.
+#   3. sonar-project.properties en la raíz del repo
+#      (projectKey, organization y ruta del clover.xml)
+#
+# FLUJO DEL JOB
+#   1. Checkout            → código completo (fetch-depth: 0)
+#   2. Setup PHP           → PHP 8.3 + Composer + Xdebug
+#   3. Composer install    → dependencias del plugin (incluye phpunit)
+#   4. PHPUnit + coverage  → genera coverage/clover.xml
+#   5. Verificar clover    → (debug) confirma que el reporte existe
+#   6. Verificar token     → (debug) secret presente, válido y con acceso
+#   7. SonarCloud Scan     → sube el análisis
+#   8. Artefacto coverage  → reporte descargable (siempre)
+# =============================================================
+
+name: SonarCloud Analysis
+
+on:
+  push:
+    branches: [ master ]
+  # Permite relanzarlo a mano desde Actions → Run workflow
+  workflow_dispatch:
+  # Descomenta para analizar también en Pull Requests:
+  # pull_request:
+  #   branches: [ dev, master ]
+
+jobs:
+  sonarcloud:
+    name: SonarCloud Scan
+    runs-on: ubuntu-latest
+
+    # Rutas reutilizadas en varios pasos
+    env:
+      PLUGIN_DIR: www/html/public_html/wp-content/plugins/solu-admin-utils
+      SONAR_URL: https://sonarcloud.io
+
+    steps:
+
+      # ─────────────────────────────────────────────
+      # 1. Checkout del código
+      # fetch-depth: 0 es obligatorio: sin historial completo
+      # SonarCloud no calcula "new code" ni blame.
+      # ─────────────────────────────────────────────
+      - name: 📥 Checkout del repositorio
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # ─────────────────────────────────────────────
+      # 2. PHP 8.3 + Composer + Xdebug (modo coverage)
+      # ─────────────────────────────────────────────
+      - name: 🐘 Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          tools: composer:v2
+          coverage: xdebug
+
+      # ─────────────────────────────────────────────
+      # 3. Dependencias del plugin (incluye dev)
+      # Sin las dev-dependencies no existe vendor/bin/phpunit.
+      # ─────────────────────────────────────────────
+      - name: 📦 Install plugin dependencies
+        working-directory: ${{ env.PLUGIN_DIR }}
+        run: composer install --no-interaction --prefer-dist
+
+      # ─────────────────────────────────────────────
+      # 4. Tests + cobertura → coverage/clover.xml
+      # Debe ir ANTES del scan: Sonar lee este archivo.
+      # ─────────────────────────────────────────────
+      - name: 🧪 Run PHPUnit with coverage
+        working-directory: ${{ env.PLUGIN_DIR }}
+        run: |
+          XDEBUG_MODE=coverage vendor/bin/phpunit \
+            --coverage-clover=coverage/clover.xml \
+            --testdox
+
+      # ─────────────────────────────────────────────
+      # 5. (Debug) Verificar que clover.xml existe
+      # Se puede eliminar cuando el coverage aparezca en SonarCloud.
+      # ─────────────────────────────────────────────
+      - name: 🔎 Verify clover.xml exists
+        working-directory: ${{ env.PLUGIN_DIR }}
+        run: |
+          echo "=== Contenido de coverage/ ==="
+          ls -la coverage/
+          echo ""
+          echo "=== Primeras líneas del clover.xml ==="
+          head -20 coverage/clover.xml
+
+      # ─────────────────────────────────────────────
+      # 6. (Debug) Verificar token y acceso a SonarCloud
+      # No imprime el token. Falla aquí con un mensaje claro
+      # en vez de un 403 genérico dentro del scanner.
+      # Se puede eliminar cuando el scan funcione de forma estable.
+      # ─────────────────────────────────────────────
+      - name: 🔐 Verificar conexión con SonarCloud
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_CLOUD_TOKEN }}
+        run: |
+          echo "=== [1/3] ¿El secret llega al job? ==="
+          if [ -z "$SONAR_TOKEN" ]; then
+            echo "❌ SONAR_CLOUD_TOKEN está vacío o no existe en Settings → Secrets"
+            exit 1
+          fi
+          echo "✅ Token presente (longitud: ${#SONAR_TOKEN})"
+
+          echo ""
+          echo "=== [2/3] ¿El token es válido? ==="
+          VALID=$(curl -s -u "$SONAR_TOKEN:" "$SONAR_URL/api/authentication/validate")
+          echo "Respuesta: $VALID"
+          if ! echo "$VALID" | grep -q '"valid":true'; then
+            echo "❌ Token caducado o revocado → regenerarlo en SonarCloud y actualizar el secret"
+            exit 1
+          fi
+          echo "✅ Token válido"
+
+          echo ""
+          echo "=== [3/3] ¿Tiene acceso al proyecto? ==="
+          KEY=$(grep -E '^sonar.projectKey'   sonar-project.properties | cut -d= -f2 | tr -d ' \r')
+          ORG=$(grep -E '^sonar.organization' sonar-project.properties | cut -d= -f2 | tr -d ' \r')
+          echo "projectKey   = $KEY"
+          echo "organization = $ORG"
+          HTTP=$(curl -s -o /tmp/sonar_project.json -w "%{http_code}" -u "$SONAR_TOKEN:" \
+            "$SONAR_URL/api/components/show?component=$KEY")
+          echo "HTTP $HTTP"
+          head -c 300 /tmp/sonar_project.json; echo
+          if [ "$HTTP" != "200" ]; then
+            echo "❌ Sin acceso al proyecto → revisar projectKey/organization o permisos del token"
+            exit 1
+          fi
+          echo "✅ Acceso al proyecto OK"
+
+      # ─────────────────────────────────────────────
+      # 7. Análisis SonarCloud
+      # Lee la configuración de sonar-project.properties (raíz).
+      #   SONAR_TOKEN    → secret SONAR_CLOUD_TOKEN
+      #   GITHUB_TOKEN   → automático, para decorar PRs
+      #   SONAR_HOST_URL → URL fija de SonarCloud
+      # ─────────────────────────────────────────────
+      - name: 📊 SonarCloud Scan
+        uses: SonarSource/sonarqube-scan-action@v6
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_CLOUD_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SONAR_HOST_URL: ${{ env.SONAR_URL }}
+
+      # ─────────────────────────────────────────────
+      # 8. Reporte de cobertura descargable
+      # if: always() → se sube aunque falle algún paso anterior.
+      # ─────────────────────────────────────────────
+      - name: 📤 Upload coverage artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phpunit-coverage
+          path: ${{ env.PLUGIN_DIR }}/coverage/
+          retention-days: 7

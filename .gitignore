@@ -1,0 +1,249 @@
+# ===================================
+# ides config
+# ===================================
+.env
+.idea
+.history
+.vs
+# ===================================
+# Laravel - PHP Compose
+# ===================================
+/vendor/*
+*/vendor/*
+**/vendor/*
+*vendor/*
+/vendor
+/log/*
+
+# ===================================
+# Node
+# ===================================
+/node_modules
+/*/node_modules
+/*/*/node_modules
+/*/*/*/node_modules
+/*/*/*/*/node_modules
+*node_modules
+
+# ===================================
+# Test
+# ===================================
+/coverage
+/*/coverage
+**/coverage/*
+# ===================================
+# NGROK
+# ===================================
+# log de ngrok (2023)
+*ngrok*.log
+*ngrok.log
+# log de ngrok (2023)
+*.log
+
+# ===================================
+# Ignora los ficheros *.o y *.a *.zip
+# ===================================
+*.iso
+*.[ao]
+*.zip
+*.gz
+*.sql
+*.rar
+*.mp4
+*.exe
+*.jar
+*.m3u8
+*.webm
+*.mp3
+*.xlsx
+*.pdf
+
+# ============================================
+# EXCLUIR CARPETAS ESPECÍFICAS EN CUALQUIER NIVEL
+# ============================================
+**/vendor/
+**/node_modules/
+**/tmp/
+**/cache/
+**/logs/
+**/dist/
+**/build/
+**/.phpunit.cache
+
+# ============================================
+# DOCUMENTACION INTERNA
+# ============================================
+docs_devops/
+project_structure_docs/
+**/docs_php_md/
+
+tmp
+
+# ============================================
+# Data que genera docker
+# ============================================
+data/*
+
+# ============================================
+# RESOURCES - solo .psd y .ai
+# ============================================
+Resources/*
+!Resources/*.psd
+!Resources/*.ai
+!Resources/sql/
+Resources/sql/*
+!Resources/sql/*.sql.zip
+
+# ============================================
+# Excluir scripts
+# ============================================
+www/html/public_html/*.py
+
+# ============================================
+# Temporales de actualización de WordPress
+# ============================================
+www/html/public_html/wp-content/upgrade-temp-backup/
+www/html/public_html/wp-content/upgrade/
+
+# ============================================
+# WORDPRESS CORE - directorios
+# ============================================
+www/html/public_html/wp-admin/
+www/html/public_html/wp-includes/
+
+# WordPress core files
+www/html/public_html/.htaccess
+www/html/public_html/wp-activate.php
+www/html/public_html/wp-blog-header.php
+www/html/public_html/wp-cli.phar
+www/html/public_html/wp-comments-post.php
+www/html/public_html/wp-cron.php
+www/html/public_html/wp-links-opml.php
+www/html/public_html/wp-load.php
+www/html/public_html/wp-login.php
+www/html/public_html/wp-mail.php
+www/html/public_html/wp-settings.php
+www/html/public_html/wp-signup.php
+www/html/public_html/wp-trackback.php
+www/html/public_html/xmlrpc.php
+www/html/public_html/index.php
+www/html/public_html/license.txt
+www/html/public_html/readme.html
+# ⬇ cubre readmes con hash generado (ej: readme.cd9444...html)
+www/html/public_html/readme*.html
+www/html/public_html/wp-config-sample.php
+
+# Archivo de flag del servidor (sistema interno del host)
+www/html/public_html/.hcflag
+
+# Plugin All-in-One Security bootstrap (se regenera automáticamente)
+www/html/public_html/aios-bootstrap.php
+
+# ============================================
+# WP-CONFIG - entornos
+# ============================================
+www/html/public_html/wp-config.php
+www/html/public_html/shell.php
+# mi configuracion para mis pruebas locales
+!www/html/public_html/wp-config.dev.php
+# mi configuracion para produccion
+!www/html/public_html/wp-config.prod.php
+
+# ============================================
+# FICHEROS EXTRA
+# ============================================
+www/html/public_html/2_db_script_clean_tablas_wp.sh
+www/html/public_html/repara_indices_wp.php
+www/html/public_html/reparar_tablas_wp_all.php
+www/html/public_html/solu-util-clean_table.php
+www/html/public_html/solu-util-clean_v2.php
+
+# ============================================
+# WP-CONTENT / UPLOADS Y CACHE
+# ============================================
+www/html/public_html/wp-content/index.php
+www/html/public_html/wp-content/fonts/
+www/html/public_html/wp-content/uploads/
+www/html/public_html/wp-content/languages/
+www/html/public_html/wp-content/litespeed/
+www/html/public_html/wp-content/wflogs/
+www/html/public_html/wp-content/update-logs/
+www/html/public_html/wp-content/upgrade/
+www/html/public_html/wp-content/cache/
+www/html/public_html/wp-content/backup*/
+www/html/public_html/wp-content/advanced-cache.php
+www/html/public_html/wp-content/wp-cache-config.php
+
+
+
+# ============================================
+# THEMES - omitir todos EXCEPTO los tuyos
+# ============================================
+www/html/public_html/wp-content/themes/*
+!www/html/public_html/wp-content/themes/flatsome/
+!www/html/public_html/wp-content/themes/flatsome-child/
+
+# ============================================
+# PLUGINS - omitir todos EXCEPTO los tuyos
+# ============================================
+www/html/public_html/wp-content/plugins/*
+!www/html/public_html/wp-content/plugins/solu-admin-utils/
+!www/html/public_html/wp-content/plugins/solu-currencies-exchange-rate/
+!www/html/public_html/wp-content/plugins/solu-generate-html/
+!www/html/public_html/wp-content/plugins/solu-product-log-history/
+
+# ============================================
+# DIRECTORIOS CUSTOM - se incluyen automaticamente
+# soluciones-tools/ y api_rest_sync/ se trackean
+# (no estan en ninguna regla de exclusion)
+# ============================================
+
+# ============================================
+# CREDENCIALES Y VARIABLES DE ENTORNO
+# ============================================
+.env
+.env.*
+!.env.example
+!.env.*.example
+!.env.development.example
+
+
+
+generate_docs_php.py
+**/generate_docs_php.py
+
+# ============================================
+# LOGS
+# ============================================
+*.log
+www/html/public_html/solu_log.log
+www/html/public_html/solu_log_error.log
+www/html/public_html/php-errors.log
+
+# ============================================
+# DOCKER
+# ============================================
+.docker/volumes/
+.docker/mysql/
+
+# ============================================
+# SISTEMA / IDE
+# ============================================
+.DS_Store
+Thumbs.db
+.idea/
+node_modules/
+*.tmp
+*.bak
+www/html/public_html/.htaccess.bk
+
+# ============================================
+# NOTA: la seccion [safe] directory NO va aqui,
+# esa config pertenece a ~/.gitconfig o al
+# comando: git config --global safe.directory /ruta
+
+# decirle a Git que confíe en ese directorio
+# aunque esté montado desde Windows en WSL. Se usa así:
+# ============================================
+[safe]
+    directory = /mnt/e/projects_webs_resources/navdyelstore.itscripts_util_wp/generar_ssl_vhost_host/openssl.exe

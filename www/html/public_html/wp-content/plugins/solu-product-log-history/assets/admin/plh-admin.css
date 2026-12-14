@@ -1,0 +1,106 @@
+/*
+ * Estilos del historial de productos.
+ * Se usan las clases nativas de WordPress
+ * (widefat, button, wp-list-table) y solo se agregan los detalles propios.
+ * Todo va prefijado con .plh- para no chocar con otros plugins.
+ */
+
+.plh-wrap .plh-version { margin-left: 8px; padding: 2px 8px; border-radius: 3px; background: #f0f0f1; color: #50575e; font-size: 12px; vertical-align: middle; }
+.plh-muted { color: #646970; font-size: 12px; }
+.plh-footer { margin-top: 24px; color: #8c8f94; font-size: 12px; }
+
+/* Tarjetas de resumen */
+.plh-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin: 16px 0; }
+.plh-card { background: #fff; border: 1px solid #dcdcde; border-radius: 4px; padding: 12px 16px; }
+.plh-card span { display: block; color: #646970; font-size: 12px; }
+.plh-card strong { display: block; font-size: 22px; line-height: 1.4; }
+
+/* Cabecera cuando se filtra por producto */
+.plh-product-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; background: #fff; border: 1px solid #dcdcde; border-left: 4px solid #2271b1; padding: 10px 14px; margin: 12px 0; }
+.plh-product-head img { width: 48px; height: 48px; object-fit: cover; border-radius: 3px; }
+
+/* Filtros */
+.plh-filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.plh-filters select { max-width: 170px; }
+.plh-date-label { margin-left: 4px; color: #50575e; }
+
+/* Columnas de la tabla */
+.wp-list-table .column-created_at { width: 110px; }
+.wp-list-table .column-product_id { width: 70px; }
+.wp-list-table .column-product_sku { width: 120px; }
+.wp-list-table .column-user { width: 130px; }
+.wp-list-table .column-action { width: 100px; }
+.wp-list-table .column-source { width: 130px; }
+.wp-list-table .column-fields { width: 230px; }
+
+/* Badges de acción */
+.plh-badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 11px; line-height: 1.6; white-space: nowrap; background: #f0f0f1; color: #3c434a; }
+.plh-badge--created  { background: #edfaef; color: #00691f; }
+.plh-badge--updated  { background: #f0f6fc; color: #0a4b78; }
+.plh-badge--trashed  { background: #fcf0f1; color: #8a2424; }
+.plh-badge--deleted  { background: #8a2424; color: #fff; }
+.plh-badge--restored { background: #fcf9e8; color: #6e4e00; }
+
+.plh-tag { font-size: 11px; padding: 1px 6px; border-radius: 3px; background: #f0f0f1; color: #50575e; font-weight: 400; }
+
+/* Chips de campos */
+.plh-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+.plh-chip { font-size: 11px; padding: 1px 6px; border-radius: 3px; background: #f0f0f1; color: #3c434a; }
+
+/* Fila de detalle */
+.plh-detail-row > td { background: #f6f7f7; padding: 12px 16px !important; }
+.plh-detail-row[hidden] { display: none; }
+tr.plh-open > td { background: #f0f6fc; }
+.plh-detail-meta { margin: 0 0 8px; color: #50575e; }
+.plh-changes { margin-top: 4px; }
+.plh-changes th.plh-col-field { width: 160px; font-weight: 600; }
+.plh-changes td { vertical-align: top; word-break: break-word; }
+
+/* Marcas antes / ahora */
+.plh-removed { background: #fcf0f1; color: #8a2424; text-decoration: line-through; padding: 0 3px; border-radius: 2px; }
+.plh-added   { background: #edfaef; color: #00691f; padding: 0 3px; border-radius: 2px; }
+.plh-thumb-wrap { display: inline-block; margin: 0 4px 4px 0; padding: 2px; border-radius: 3px; text-decoration: none; }
+.plh-thumb-wrap.plh-removed, .plh-thumb-wrap.plh-added { text-decoration: none; }
+.plh-thumb-wrap.plh-removed { outline: 2px solid #d63638; opacity: .7; }
+.plh-thumb-wrap.plh-added { outline: 2px solid #00a32a; }
+.plh-thumb { width: 48px; height: 48px; object-fit: cover; border-radius: 3px; display: inline-block; vertical-align: middle; }
+.plh-thumb--missing { background: #f0f0f1; color: #8c8f94; font-size: 11px; line-height: 48px; text-align: center; }
+
+/* Diff de WordPress (wp_text_diff) */
+.plh-diff table.diff { width: 100%; table-layout: fixed; }
+.plh-diff table.diff td { padding: 4px 8px; word-break: break-word; }
+.plh-diff table.diff ins { background: #c6f0c2; text-decoration: none; }
+.plh-diff table.diff del { background: #f9c9c9; }
+
+/* Borrar registros */
+.plh-delete-grid { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 24px; align-items: start; margin-bottom: 24px; }
+.plh-delete-form { background: #fff; border: 1px solid #dcdcde; border-left: 4px solid #d63638; padding: 4px 20px 12px; }
+.plh-mode { margin: 0 0 12px; }
+.plh-mode-option { display: block; margin: 12px 0 4px; }
+.plh-mode-fields { margin: 0 0 4px 24px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.plh-mode-fields .description { flex-basis: 100%; margin: 2px 0 0; }
+.plh-mode-fields.plh-inactive { opacity: .45; }
+.plh-months { max-width: 420px; }
+.plh-months .num, .widefat .num { text-align: right; }
+.wp-core-ui .button-primary.plh-btn-danger { background: #d63638; border-color: #d63638; }
+.wp-core-ui .button-primary.plh-btn-danger:hover { background: #b32d2e; border-color: #b32d2e; }
+@media (max-width: 960px) { .plh-delete-grid { grid-template-columns: 1fr; } }
+
+/* Ajustes */
+.plh-check { display: inline-block; min-width: 200px; margin: 0 12px 6px 0; }
+.plh-columns { columns: 3 200px; }
+.plh-columns .description { column-span: all; }
+
+/* Metabox */
+.plh-timeline { margin: 0; }
+.plh-timeline-item { border-left: 3px solid #c3c4c7; padding: 2px 0 2px 8px; margin-bottom: 10px; }
+.plh-timeline-item span { display: block; }
+.plh-timeline-item--updated  { border-color: #2271b1; }
+.plh-timeline-item--created  { border-color: #00a32a; }
+.plh-timeline-item--trashed,
+.plh-timeline-item--deleted  { border-color: #d63638; }
+.plh-timeline-item--restored { border-color: #dba617; }
+
+@media (max-width: 782px) {
+	.plh-filters select, .plh-filters input[type="date"] { max-width: none; width: 100%; }
+}

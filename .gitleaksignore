@@ -1,0 +1,19 @@
+# .gitleaksignore
+# Hallazgos de Gitleaks revisados y aceptados como FALSOS POSITIVOS.
+# Formato: un "Fingerprint" por línea (lo da el log de Gitleaks).
+# Antes de añadir uno, confirma que NO es un secreto real.
+
+# 2026-11-25 · ci.yml:344 · regla curl-auth-user
+# Comentario de documentación con la palabra de ejemplo "TOKEN", no un secreto.
+# El comentario se corrigió después; queda en el historial del commit 569804f.
+569804f044f6331749a74379d107e877f6805855:.github/workflows/ci.yml:curl-auth-user:344
+
+# 2026-12-08 · sonar-local.sh · auth básica de curl con una variable (no es un secreto real)
+# (corregido después con Authorization: Bearer)
+9c922fb4ea814855590130dcd8341a855aea9800:sonar-local.sh:curl-auth-user:52
+9c922fb4ea814855590130dcd8341a855aea9800:sonar-local.sh:curl-auth-user:57
+9c922fb4ea814855590130dcd8341a855aea9800:sonar-local.sh:curl-auth-user:64
+9c922fb4ea814855590130dcd8341a855aea9800:sonar-local.sh:curl-auth-user:73
+
+# 2026-12-08 · .gitleaksignore · el comentario anterior incluía el patrón de la regla curl-auth-user
+338054a55bec8bcabda3b4459a8b43b8a3d07777:.gitleaksignore:curl-auth-user:11

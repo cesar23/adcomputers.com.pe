@@ -1,0 +1,568 @@
+# .github/workflows/deploy.yml
+name: 🚀 Deploy WordPress a VPS
+
+on:
+  # ================================================
+  # Con dependencias
+  # ================================================
+  # 🔹 Se dispara automáticamente cuando "SonarCloud Analysis" termina
+  workflow_run:
+    workflows: ["SonarCloud Analysis"]
+    types: [completed]
+    branches: [master]
+  # 🔹 Opcional: permite lanzar deploy manualmente desde la UI de GitHub
+  workflow_dispatch:
+  # ================================================
+  # Usarlo sin dependencias
+  # ================================================
+  #  push:
+  #    branches:
+  #      - master
+  #  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy a navdyelstore.it VPS
+    runs-on: ubuntu-latest
+
+    # ✅ Esta condición garantiza que:
+    # 1. Si se lanza manualmente (workflow_dispatch) → se ejecuta
+    # 2. Si lo dispara Sonar → solo corre si Sonar terminó con "success"
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.workflow_run.conclusion == 'success'
+
+    steps:
+      # ─────────────────────────────────────────────
+      # 1. Checkout del código
+      # ─────────────────────────────────────────────
+      - name: 📥 Checkout repositorio
+        uses: actions/checkout@v4
+
+      # ─────────────────────────────────────────────
+      # 2. Configurar SSH
+      # VPS_USER = navdy7374 → dueño directo del dominio.
+      # Su home en el VPS es /home/navdyelstore.it
+      # No se necesita sudo en ningún paso.
+      # ─────────────────────────────────────────────
+      - name: 🔐 Configurar SSH
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/navdyelstore_deploy
+          chmod 600 ~/.ssh/navdyelstore_deploy
+
+          cat >> ~/.ssh/config <<EOF
+          Host vps_navdyelstore
+              HostName ${{ secrets.VPS_HOST }}
+              User ${{ secrets.VPS_USER }}
+              Port 22
+              IdentityFile ~/.ssh/navdyelstore_deploy
+              StrictHostKeyChecking no
+          EOF
+
+          echo "✅ SSH configurado — usuario: ${{ secrets.VPS_USER }}"
+
+      # ─────────────────────────────────────────────
+      # 3. Verificar conexión y permisos pre-deploy
+      # navdy7374 es dueño de todo su home, por lo que
+      # no necesita sudo para leer ni escribir.
+      # El paso falla si detecta algún problema crítico.
+      # ─────────────────────────────────────────────
+      - name: 🔍 Verificar conexión y permisos
+        run: |
+          ssh -i ~/.ssh/navdyelstore_deploy \
+              -o StrictHostKeyChecking=no \
+              ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} << 'ENDSSH'
+
+            WP_ROOT="/home/navdyelstore.it/public_html"
+            ERRORS=0
+
+            echo ""
+            echo "╔══════════════════════════════════════════════════════════╗"
+            echo "║        🔍 Verificación pre-deploy                        ║"
+            echo "╚══════════════════════════════════════════════════════════╝"
+            echo ""
+
+            echo "👤 Usuario conectado : $(whoami)"
+            echo "🆔 UID / GID         : $(id -u) / $(id -g)"
+            echo "🏠 Home              : $HOME"
+            echo "🌐 Dominio           : navdyelstore.it"
+            echo ""
+
+            # ── Función auxiliar ─────────────────────────────────────────────
+            check() {
+              local label="$1"
+              local result="$2"
+              local detail="$3"
+              case "$result" in
+                ok)   echo "  ✅  $label — $detail" ;;
+                warn) echo "  ⚠️   $label — $detail" ;;
+                fail) echo "  ❌  $label — $detail"; ERRORS=$((ERRORS + 1)) ;;
+              esac
+            }
+
+            # ── 1. El usuario SSH es dueño del home ──────────────────────────
+            echo "── [1/5] Propiedad del home ───────────────────────────────"
+            ME=$(whoami)
+            HOME_OWNER=$(stat -c '%U' "$HOME")
+            if [ "$HOME_OWNER" = "$ME" ]; then
+              check "Dueño de $HOME" "ok" "owner=$HOME_OWNER — correcto"
+            else
+              check "Dueño de $HOME" "fail" "owner=$HOME_OWNER pero usuario=$ME — no coinciden"
+            fi
+
+            # ── 2. public_html existe y es accesible ─────────────────────────
+            echo ""
+            echo "── [2/5] Acceso a public_html ─────────────────────────────"
+            if [ -d "$WP_ROOT" ]; then
+              PH_OWNER=$(stat -c '%U:%G' "$WP_ROOT")
+              PH_PERMS=$(stat -c '%a'   "$WP_ROOT")
+              check "Directorio public_html" "ok" "owner=$PH_OWNER perms=$PH_PERMS"
+            else
+              check "Directorio public_html" "fail" "No encontrado en $WP_ROOT"
+            fi
+
+            [ -r "$WP_ROOT" ] \
+              && check "Lectura   public_html" "ok"   "OK" \
+              || check "Lectura   public_html" "fail" "Sin permiso"
+
+            [ -w "$WP_ROOT" ] \
+              && check "Escritura public_html" "ok"   "OK" \
+              || check "Escritura public_html" "fail" "Sin permiso — el deploy fallará"
+
+            [ -x "$WP_ROOT" ] \
+              && check "Traversal public_html" "ok"   "OK" \
+              || check "Traversal public_html" "fail" "Sin permiso"
+
+            # ── 3. Directorios destino del deploy ────────────────────────────
+            echo ""
+            echo "── [3/5] Directorios destino ──────────────────────────────"
+            DEPLOY_DIRS=(
+              "wp-content/themes/flatsome-child"
+              "wp-content/plugins/solu-admin-utils"
+              "wp-content/plugins/solu-product-log-history"
+              "wp-content/plugins/solu-currencies-exchange-rate"
+              "wp-content/plugins/solu-generate-html"
+              "soluciones-tools"
+            )
+            for DIR in "${DEPLOY_DIRS[@]}"; do
+              FULL="$WP_ROOT/$DIR"
+              if [ -d "$FULL" ]; then
+                D_OWNER=$(stat -c '%U' "$FULL")
+                D_PERMS=$(stat -c '%a' "$FULL")
+                [ -w "$FULL" ] \
+                  && check "$DIR" "ok"   "owner=$D_OWNER perms=$D_PERMS — listo" \
+                  || check "$DIR" "warn" "owner=$D_OWNER perms=$D_PERMS — sin escritura, se creará"
+              else
+                check "$DIR" "warn" "No existe — tar lo creará en el deploy"
+              fi
+            done
+
+            # ── 4. Espacio en disco ──────────────────────────────────────────
+            echo ""
+            echo "── [4/5] Espacio en disco ─────────────────────────────────"
+            DISK_USE=$(df "$WP_ROOT" | awk 'NR==2{print $5}' | tr -d '%')
+            DISK_INFO=$(df -h "$WP_ROOT" | awk 'NR==2{print "usado="$3" libre="$4" total="$2" uso="$5}')
+            if [ "$DISK_USE" -ge 90 ]; then
+              check "Espacio en disco" "fail" "$DISK_INFO — CRÍTICO"
+            elif [ "$DISK_USE" -ge 75 ]; then
+              check "Espacio en disco" "warn" "$DISK_INFO — espacio reducido"
+            else
+              check "Espacio en disco" "ok"   "$DISK_INFO"
+            fi
+
+            # ── 5. Herramientas disponibles ──────────────────────────────────
+            echo ""
+            echo "── [5/5] Herramientas disponibles ─────────────────────────"
+            check "tar"  "ok" "$(tar --version | head -1)"
+            check "bash" "ok" "$(bash --version | head -1)"
+
+            # ── Resumen ──────────────────────────────────────────────────────
+            echo ""
+            echo "──────────────────────────────────────────────────────────"
+            if [ "$ERRORS" -gt 0 ]; then
+              echo "  ❌ Verificación FALLIDA — $ERRORS error(es) crítico(s)"
+              echo "     El deploy se detendrá."
+              echo "──────────────────────────────────────────────────────────"
+              exit 1
+            else
+              echo "  ✅ Verificación OK — conectado como '$(whoami)', listo para deploy"
+              echo "──────────────────────────────────────────────────────────"
+            fi
+            echo ""
+          ENDSSH
+
+
+
+      # ─────────────────────────────────────────────
+      # 3.5 Backup pre-deploy
+      # Guarda una copia de los directorios que se
+      # van a sobreescribir con el rsync siguiente.
+      # Permite rollback instantáneo sin tocar Git.
+      # Se conservan los últimos 5 backups.
+      # ─────────────────────────────────────────────
+      - name: 💾 Backup pre-deploy
+        run: |
+          ssh -i ~/.ssh/navdyelstore_deploy \
+              -o StrictHostKeyChecking=no \
+              ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} << 'ENDSSH'
+
+            WP_ROOT="/home/navdyelstore.it/public_html"
+            BACKUP_BASE="$HOME/backups"
+            BACKUP_DIR="$BACKUP_BASE/$(date +%Y%m%d_%H%M%S)"
+            DIRS=(
+              "wp-content/themes/flatsome-child"
+              "wp-content/plugins/solu-admin-utils"
+              "wp-content/plugins/solu-product-log-history"
+              "wp-content/plugins/solu-currencies-exchange-rate"
+              "wp-content/plugins/solu-generate-html"
+              "soluciones-tools"
+            )
+
+            echo ""
+            echo "╔══════════════════════════════════════════════════════════╗"
+            echo "║        💾 Backup pre-deploy                              ║"
+            echo "╚══════════════════════════════════════════════════════════╝"
+            echo ""
+
+            # ── Crear directorio del backup ──────────────────────────────────
+            mkdir -p "$BACKUP_DIR"
+            echo "📁 Backup en: $BACKUP_DIR"
+            echo ""
+
+            # ── Copiar cada directorio ───────────────────────────────────────
+            echo "=== [1/2] Copiando directorios ==="
+            ERRORS=0
+            for DIR in "${DIRS[@]}"; do
+              FULL="$WP_ROOT/$DIR"
+              DEST="$BACKUP_DIR/$(basename $DIR)"
+              if [ -d "$FULL" ]; then
+                cp -r "$FULL" "$DEST"
+                SIZE=$(du -sh "$DEST" | cut -f1)
+                echo "  ✅ $(basename $DIR) — $SIZE"
+              else
+                echo "  ⚠️  $(basename $DIR) — no existe en producción (se saltea)"
+              fi
+            done
+
+            # ── Guardar metadata del backup ──────────────────────────────────
+            {
+              echo "fecha=$(date '+%Y-%m-%d %H:%M:%S')"
+              echo "usuario=$(whoami)"
+              echo "directorios=${#DIRS[@]}"
+              echo "wp_root=$WP_ROOT"
+            } > "$BACKUP_DIR/backup_info.txt"
+            echo ""
+            
+            # ── Limpiar backups antiguos (mantener últimos 5) ────────────────
+            echo "=== [2/2] Limpiando backups antiguos ==="
+            TOTAL=$(ls -dt "$BACKUP_BASE"/[0-9]* 2>/dev/null | wc -l)
+            if [ "$TOTAL" -gt 5 ]; then
+              ls -dt "$BACKUP_BASE"/[0-9]* | tail -n +6 | while read OLD; do
+                rm -rf "$OLD"
+                echo "  🗑️  Eliminado: $(basename $OLD)"
+              done
+            else
+              echo "  ✅ $TOTAL backup(s) — no se necesita limpiar"
+            fi
+            
+            echo ""
+            echo "=== ✅ Backup completado: $(basename $BACKUP_DIR) ==="
+          ENDSSH
+
+      # ─────────────────────────────────────────────
+      # 4. Sincronizar directorios al VPS (rsync)
+      # Conexión directa como navdy7374 (dueño del
+      # dominio) → los archivos nacen con el owner
+      # correcto sin --rsync-path ni sudo.
+      # --delete elimina en destino lo que ya no
+      # existe en origen (dentro de cada directorio).
+      # Exit 23 = algunos attrs no transferidos
+      # (timestamps/permisos, no crítico).
+      # Exit 24 = archivo desapareció durante sync
+      # (no crítico).
+      # ─────────────────────────────────────────────
+      - name: 📂 Sincronizar directorios al VPS
+        run: |
+          LOCAL_BASE="./www/html/public_html"
+          REMOTE_BASE="/home/navdyelstore.it/public_html"
+          SSH_OPTS="-i ~/.ssh/navdyelstore_deploy -o StrictHostKeyChecking=no"
+
+          DIRS=(
+            "wp-content/themes/flatsome-child"
+            "wp-content/plugins/solu-admin-utils"
+            "wp-content/plugins/solu-product-log-history"
+            "wp-content/plugins/solu-currencies-exchange-rate"
+            "wp-content/plugins/solu-generate-html"
+            "soluciones-tools"
+          )
+
+          echo "📦 Directorios a sincronizar:"
+          for DIR in "${DIRS[@]}"; do
+            echo "   • $DIR"
+          done
+          echo ""
+          echo "🎯 Destino: ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}:$REMOTE_BASE"
+          echo ""
+
+          GLOBAL_ERROR=0
+
+          for DIR in "${DIRS[@]}"; do
+            echo "── Sincronizando: $DIR ────────────────────────────"
+
+            # FIX: captura siempre el exit code con ';' en vez de '||'
+            # para evitar que RSYNC_EXIT quede con valor del ciclo anterior
+            rsync -avz --delete \
+              --no-times \
+              --omit-dir-times \
+              --exclude='.phpunit.cache/' \
+              --exclude='.phpunit.result.cache' \
+              --exclude='tests/' \
+              --exclude='coverage/' \
+              --exclude='phpunit.xml' \
+              --exclude='composer.lock' \
+              --exclude='README.md' \
+              -e "ssh $SSH_OPTS" \
+              "$LOCAL_BASE/$DIR/" \
+              "${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}:$REMOTE_BASE/$DIR/"; RSYNC_EXIT=$?
+
+            case "$RSYNC_EXIT" in
+              0)
+                echo "  ✅ $DIR — OK" ;;
+              23|24)
+                echo "  ⚠️  $DIR — exit $RSYNC_EXIT: attrs menores no transferidos (no crítico)" ;;
+              *)
+                echo "  ❌ $DIR — rsync falló con exit $RSYNC_EXIT"
+                GLOBAL_ERROR=1 ;;
+            esac
+
+            echo ""
+          done
+
+          if [ "$GLOBAL_ERROR" -ne 0 ]; then
+            echo "❌ Uno o más directorios fallaron. Revisar logs."
+            exit 1
+          fi
+
+          echo "✅ Todos los directorios sincronizados correctamente"
+
+      # ─────────────────────────────────────────────
+      # 5. Configurar PHP y WP-CLI en el servidor
+      # Detecta el binario PHP disponible (LiteSpeed
+      # o sistema) y descarga wp-cli.phar si no existe.
+      # El phar se guarda en $HOME del usuario del
+      # dominio para reutilizarse entre deploys.
+      #
+      # Funciones extraídas de cron_job__wp-clean-tables.sh:
+      #   → search_php_bin
+      #   → check_install_wp_cli
+      #   → wp()
+      # ─────────────────────────────────────────────
+      - name: 🐘 Configurar PHP y WP-CLI
+        run: |
+          ssh -i ~/.ssh/navdyelstore_deploy \
+              -o StrictHostKeyChecking=no \
+              ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} << 'ENDSSH'
+
+            WP_ROOT="/home/navdyelstore.it/public_html"
+            WP_CLI_PHAR="$HOME/wp-cli.phar"
+
+            echo ""
+            echo "╔══════════════════════════════════════════════════════════╗"
+            echo "║        🐘 Configuración PHP + WP-CLI                     ║"
+            echo "╚══════════════════════════════════════════════════════════╝"
+            echo ""
+
+            # ── search_php_bin ───────────────────────────────────────────────
+            # Busca el binario PHP en las rutas típicas de LiteSpeed y sistema.
+            search_php_bin() {
+              local possible_paths=(
+                "/usr/local/lsws/lsphp83/bin/php"
+                "/usr/local/lsws/lsphp82/bin/php"
+                "/usr/local/lsws/lsphp81/bin/php"
+                "/opt/alt/php83/usr/bin/php"
+                "/opt/alt/php82/usr/bin/php"
+                "/opt/alt/php81/usr/bin/php"
+                "/usr/bin/php"
+                "php"
+              )
+              for path in "${possible_paths[@]}"; do
+                [[ -x "$path" ]] 2>/dev/null && echo "$path" && return 0
+              done
+              local default_php
+              default_php=$(command -v php 2>/dev/null || true)
+              [[ -n "$default_php" ]] && echo "$default_php" && return 0
+              return 1
+            }
+
+            # ── check_install_wp_cli ─────────────────────────────────────────
+            # Descarga wp-cli.phar en $HOME si no existe.
+            check_install_wp_cli() {
+              if [[ ! -f "$WP_CLI_PHAR" ]]; then
+                echo "  ⬇️  Descargando WP-CLI → $WP_CLI_PHAR"
+                if curl -sSL \
+                    "https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar" \
+                    -o "$WP_CLI_PHAR"; then
+                  chmod +x "$WP_CLI_PHAR"
+                  echo "  ✅ WP-CLI descargado correctamente"
+                else
+                  echo "  ❌ No se pudo descargar WP-CLI"
+                  return 1
+                fi
+              else
+                echo "  ✅ WP-CLI ya existe: $WP_CLI_PHAR"
+              fi
+              return 0
+            }
+
+            # ── wp() — wrapper reutilizable en pasos siguientes ──────────────
+            # Siempre usa el PHP y el phar detectados. --allow-root incluido.
+            wp() { "$PHP_BIN" "${WP_CLI_PHAR}" --allow-root "$@"; }
+
+            # ── 1. Detectar PHP ──────────────────────────────────────────────
+            echo "=== [1/3] Detectando PHP ==="
+            PHP_BIN=$(search_php_bin) || {
+              echo "  ❌ No se encontró un binario PHP. Abortando."
+              exit 1
+            }
+            echo "  ✅ PHP detectado : $PHP_BIN"
+            echo "  📦 Versión       : $($PHP_BIN -r 'echo PHP_VERSION;' 2>/dev/null)"
+
+            # ── 2. Instalar / verificar WP-CLI ───────────────────────────────
+            echo ""
+            echo "=== [2/3] Verificando WP-CLI ==="
+            check_install_wp_cli || exit 1
+
+            # ── 3. Verificar que WP-CLI conecta con WordPress ────────────────
+            echo ""
+            echo "=== [3/3] Verificando WP-CLI contra WordPress ==="
+            WP_VERSION=$(wp --path="$WP_ROOT" core version 2>/dev/null) || true
+            if [[ -n "$WP_VERSION" ]]; then
+              echo "  ✅ WordPress detectado — versión: $WP_VERSION"
+            else
+              echo "  ⚠️  WP-CLI no pudo conectar con WordPress (no crítico para el deploy)"
+            fi
+
+            echo ""
+            echo "  PHP_BIN     : $PHP_BIN"
+            echo "  WP_CLI_PHAR : $WP_CLI_PHAR"
+            echo ""
+            echo "=== ✅ PHP y WP-CLI listos ==="
+          ENDSSH
+
+      # ─────────────────────────────────────────────
+      # 6. Post-deploy: permisos y caché
+      # Sin sudo. navdy7374 es dueño de su home.
+      # La caché se purga vía WP-CLI litespeed-purge,
+      # que limpia caché del plugin + servidor LS.
+      # Los archivos CSS/JS en disco se borran como
+      # complemento (fallback).
+      # ─────────────────────────────────────────────
+      - name: ⚙️ Ajustar permisos y limpiar caché
+        run: |
+          ssh -i ~/.ssh/navdyelstore_deploy \
+              -o StrictHostKeyChecking=no \
+              ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} << 'ENDSSH'
+
+            WP_ROOT="/home/navdyelstore.it/public_html"
+            WP_CLI_PHAR="$HOME/wp-cli.phar"
+
+            DEPLOY_DIRS=(
+              "wp-content/themes/flatsome-child"
+              "wp-content/plugins/solu-admin-utils"
+              "wp-content/plugins/solu-product-log-history"
+              "wp-content/plugins/solu-currencies-exchange-rate"
+              "wp-content/plugins/solu-generate-html"
+              "soluciones-tools"
+            )
+
+            # ── search_php_bin + wp() reutilizados del paso anterior ─────────
+            search_php_bin() {
+              local possible_paths=(
+                "/usr/local/lsws/lsphp83/bin/php"
+                "/usr/local/lsws/lsphp82/bin/php"
+                "/usr/local/lsws/lsphp81/bin/php"
+                "/opt/alt/php83/usr/bin/php"
+                "/opt/alt/php82/usr/bin/php"
+                "/opt/alt/php81/usr/bin/php"
+                "/usr/bin/php"
+                "php"
+              )
+              for path in "${possible_paths[@]}"; do
+                [[ -x "$path" ]] 2>/dev/null && echo "$path" && return 0
+              done
+              command -v php 2>/dev/null || return 1
+            }
+            PHP_BIN=$(search_php_bin)
+            wp() { "$PHP_BIN" "${WP_CLI_PHAR}" --allow-root "$@"; }
+
+            echo "👤 Post-deploy como : $(whoami)"
+            echo "🐘 PHP              : $PHP_BIN"
+            echo "📦 WP-CLI           : $WP_CLI_PHAR"
+            echo ""
+
+            # ── 1. Permisos solo en los directorios desplegados ──────────────
+            echo "=== [1/4] Permisos (dirs=755 files=644) ==="
+            for DIR in "${DEPLOY_DIRS[@]}"; do
+              FULL="$WP_ROOT/$DIR"
+              if [ -d "$FULL" ]; then
+                find "$FULL" -type d -exec chmod 755 {} +
+                find "$FULL" -type f -exec chmod 644 {} +
+                echo "  ✅ $DIR"
+              else
+                echo "  ⚠️  $DIR — no encontrado tras el deploy (revisar)"
+              fi
+            done
+
+            # ── 2. Purge LiteSpeed via WP-CLI ────────────────────────────────
+            # wp litespeed-purge all limpia:
+            #   → caché del plugin LiteSpeed Cache
+            #   → caché del servidor LiteSpeed (ESI, objetos)
+            #   → object cache de WordPress
+            echo ""
+            echo "=== [2/4] Purge LiteSpeed via WP-CLI ==="
+            if [[ -f "$WP_CLI_PHAR" ]]; then
+              wp --path="$WP_ROOT" litespeed-purge all \
+                && echo "  ✅ litespeed-purge all — OK" \
+                || echo "  ⚠️  litespeed-purge falló (se aplica fallback)"
+            else
+              echo "  ⚠️  wp-cli.phar no encontrado en $WP_CLI_PHAR"
+            fi
+
+            # ── 3. Fallback: borrar archivos CSS/JS compilados en disco ──────
+            # Complementa al purge eliminando los archivos generados
+            # por el minificador de LiteSpeed que quedan en disco.
+            echo ""
+            echo "=== [3/4] Fallback — archivos de caché en disco ==="
+            rm -rf "$WP_ROOT/wp-content/litespeed/css/" 2>/dev/null && echo "  ✅ litespeed/css" || true
+            rm -rf "$WP_ROOT/wp-content/litespeed/js/"  2>/dev/null && echo "  ✅ litespeed/js"  || true
+            rm -rf "$WP_ROOT/wp-content/cache/"         2>/dev/null && echo "  ✅ cache dir"      || true
+
+            # ── 4. Verificación final ────────────────────────────────────────
+            echo ""
+            echo "=== [4/4] Verificación final ==="
+            for DIR in "${DEPLOY_DIRS[@]}"; do
+              FULL="$WP_ROOT/$DIR"
+              [ -d "$FULL" ] && echo "  ✅ $(stat -c '%U:%G %a' $FULL) — $DIR"
+            done
+
+            echo ""
+            echo "=== ✅ Deploy completado ==="
+          ENDSSH
+
+      # ─────────────────────────────────────────────
+      # 7. Notificación de resultado
+      # ─────────────────────────────────────────────
+      - name: ✅ Deploy finalizado
+        if: success()
+        run: |
+          echo "🎉 Deploy exitoso a navdyelstore.it"
+          echo "👤 Usuario: ${{ secrets.VPS_USER }}"
+          echo "📅 Fecha  : $(date '+%Y-%m-%d %H:%M:%S')"
+
+      - name: ❌ Deploy fallido
+        if: failure()
+        run: echo "💥 El deploy falló — revisar los logs anteriores."

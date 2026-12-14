@@ -1,0 +1,174 @@
+services:
+  # -----------------------------------------------------------------------
+  # Servidor web (OpenLiteSpeed + PHP)
+  # -----------------------------------------------------------------------
+  litespeed:
+    build:
+      context: .docker/litespeed
+      dockerfile: Dockerfile
+      args:
+        ADMIN_PASS: ${ADMIN_PASS}
+        SSH_PASSWORD: ${SSH_PASSWORD}
+    container_name: ${COMPOSE_PROJECT_NAME}-${WEB_CONTAINER_NAME}
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ}
+      PUID: ${_UID:-1000}
+      PGID: ${_GID:-1000}
+      ADMIN_USER: ${ADMIN_USER:-admin}
+      ADMIN_PASS: ${ADMIN_PASS:-litespeed}
+    volumes:
+      # Sitio web principal
+      - ${APACHE_PUBLIC_ROOT:-./www/html}:/var/www/html
+#      - ${APACHE_PUBLIC_ROOT:-./www/html}:/var/www/html/public_html
+      # Logs del servidor
+      - ./data/lws/logs:/usr/local/lsws/logs
+      # ========== CONFIGURACIÓN EDITABLE ==========
+      # Configuración principal de LiteSpeed
+      - .docker/litespeed/conf/httpd_config.conf:/usr/local/lsws/conf/httpd_config.conf
+      # Configuración del virtual host
+      - .docker/litespeed/conf/vhosts/default/vhconf.conf:/usr/local/lsws/conf/vhosts/default/vhconf.conf
+      # Admin panel config (persistencia)
+      - .docker/litespeed/admin/conf/admin_config.conf:/usr/local/lsws/admin/conf/admin_config.conf
+      # certificado default:
+      - .docker/litespeed/conf/cert/default.key:/usr/local/lsws/conf/cert/default.key:ro
+      - .docker/litespeed/conf/cert/default.crt:/usr/local/lsws/conf/cert/default.crt:ro
+      # Script para corregir permisos (se ejecuta al iniciar el contenedor)
+      - .docker/litespeed/bin/fix-perms.sh:/usr/local/bin/fix-perms.sh:ro
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"   # ← añadir
+      - "${ADMIN_PORT:-7080}:7080"
+      - "${SSH_PORT:-2222}:2222"
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    healthcheck:
+      # FIX: curl puede no estar disponible; wget suele venir en imágenes Alpine/OLS
+      test: ["CMD-SHELL", "curl -sf http://localhost/ || wget -qO- http://localhost/ > /dev/null"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    labels:
+      - "com.docker.compose.project=${COMPOSE_PROJECT_NAME}"
+      - "com.docker.compose.service=web-server"
+    networks:
+      - internal
+      - external_net
+
+  # -----------------------------------------------------------------------
+  # Base de datos (MariaDB)
+  # -----------------------------------------------------------------------
+  mariadb:
+    # FIX: nombre unificado a MARIADB_CONTAINER_NAME (consistente con resto de vars MARIADB_*)
+    container_name: ${COMPOSE_PROJECT_NAME}-${MARIADB_CONTAINER_NAME}
+    image: mariadb:${MARIADB_VERSION}
+    restart: unless-stopped
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - mysql_logs:/var/log/mysql
+    environment:
+      TZ: ${TZ}
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD}
+      MARIADB_DATABASE: ${MARIADB_DATABASE}
+      MARIADB_USER: ${MARIADB_USER}
+      MARIADB_PASSWORD: ${MARIADB_PASSWORD}
+    ports:
+      - "${MYSQL_PORT:-3306}:3306"
+    healthcheck:
+      # FIX: sintaxis correcta para mariadb-admin con contraseña
+      test: ["CMD", "mariadb-admin", "ping", "-uroot", "-p${MARIADB_ROOT_PASSWORD}"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    labels:
+      - "com.docker.compose.project=${COMPOSE_PROJECT_NAME}"
+      - "com.docker.compose.service=mariadb"
+    networks:
+      - internal
+      - external_net
+
+  # -----------------------------------------------------------------------
+  # phpMyAdmin
+  # Comentar todo este bloque para desactivarlo temporalmente
+  # -----------------------------------------------------------------------
+  phpmyadmin:
+    image: phpmyadmin/phpmyadmin
+    container_name: ${COMPOSE_PROJECT_NAME}-phpmyadmin
+    restart: unless-stopped
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    # FIX: "links" está deprecado en Compose moderno; la red "internal" ya
+    # permite que los contenedores se resuelvan por nombre de servicio.
+    environment:
+      PMA_HOST: mariadb
+      # FIX: PMA_PORT debe ser solo el número, no "host:container"
+      PMA_PORT: ${MYSQL_PORT:-3306}
+      PMA_USER: root
+      PMA_PASSWORD: ${MARIADB_ROOT_PASSWORD}
+      # FIX: unificado a MARIADB_* para consistencia
+      MYSQL_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD}
+      MYSQL_USER: ${MARIADB_USER}
+      MYSQL_PASSWORD: ${MARIADB_PASSWORD}
+      UPLOAD_LIMIT: ${UPLOAD_LIMIT:-64M}
+      MEMORY_LIMIT: ${MEMORY_LIMIT:-256M}
+    ports:
+      - "${HOST_MACHINE_PMA_PORT:-8080}:80"
+    volumes:
+      # FIX: volumen nombrado en lugar de anónimo (/sessions) para persistencia real
+      - pma_sessions:/sessions
+      - .docker/phpmyadmin/config.user.inc.php:/etc/phpmyadmin/config.user.inc.php:ro
+    labels:
+      - "com.docker.compose.project=${COMPOSE_PROJECT_NAME}"
+      - "com.docker.compose.service=phpmyadmin"
+    networks:
+      - internal
+      - external_net
+
+
+# -----------------------------------------------------------------------
+# Redes
+# -----------------------------------------------------------------------
+networks:
+  internal:
+    driver: bridge
+    labels:
+      - "com.docker.compose.project=${COMPOSE_PROJECT_NAME}"
+  external_net:
+    name: ${DOCKER_NETWORK}   # ✅ el nombre real de la red viene de la variable
+    # external: true # si la red ya fue  creada antes
+
+
+# ----------------------------------------------
+# Volúmenes
+# -----------------------------------------------------------------------
+volumes:
+  mysql_data:
+    driver: local
+  mysql_logs:
+    driver: local
+  # FIX: volumen nombrado para sesiones de phpMyAdmin
+  pma_sessions:
+    driver: local
+
+# -----------------------------------------------------------------------
+# Comandos útiles
+# -----------------------------------------------------------------------
+# Levantar en modo detach:
+#   docker compose --env-file .env.development up -d
+#
+# Reconstruir sin caché:
+#   docker compose --env-file .env.development build --no-cache
+#
+# Bajar y limpiar:
+#   docker compose down
+#   docker system prune -a
+#
+# Entrar a un contenedor:
+#   docker exec -u root -ti <container_name> bash
+#
+# Ver logs en tiempo real:
+#   docker compose logs -f

@@ -1,0 +1,589 @@
+# .github/workflows/deploy.yml
+# =============================================================
+# 🚀 CD — Despliegue a producción (VPS navdyelstore.it)
+# =============================================================
+#
+# ¿PARA QUÉ SIRVE?
+#   Copia tus plugins y tu tema al servidor de producción cada vez
+#   que algo entra en la rama master.
+#
+# ¿CUÁNDO CORRE?
+#   • push a master  → ocurre al pulsar "Merge" en un PR dev → master
+#   • manual         → Actions → 🚀 Deploy WordPress a VPS → Run workflow
+#
+# ¿QUÉ HACE? (2 jobs, uno detrás del otro)
+#
+#   JOB 1 🔎 check ── ¿es seguro desplegar?
+#     ├─ 🚦 gate  → el PR que trajo este código pasó TODOS sus checks
+#     │             (CI, OWASP y Quality Gate de SonarCloud)
+#     └─ php -l   → ningún archivo PHP tiene errores de sintaxis
+#
+#   JOB 2 🚀 deploy ── solo si el job 1 terminó bien
+#     1. Checkout          → descargar el código de master
+#     2. SSH               → preparar la conexión al servidor
+#     3. Verificar         → permisos, disco y rsync en el servidor
+#     4. Backup            → copia de lo que hay ahora (para rollback)
+#     5. rsync             → subir los archivos nuevos
+#     6. Permisos y caché  → 755/644 + purgar LiteSpeed
+#     7. Smoke test        → ¿el sitio sigue respondiendo?
+#
+# ¿POR QUÉ NO HAY TESTS AQUÍ?
+#   Ya pasaron en el PR (ci.yml + security.yml). Repetirlos sería
+#   gastar minutos. Este workflow solo COMPRUEBA que pasaron (gate).
+#
+# EL GATE: el "freno" que GitHub Free no da en repos privados
+#   • merge de un PR con checks en rojo → deploy CANCELADO
+#   • push directo a master (sin PR)    → deploy CANCELADO
+#   • lanzamiento manual (Run workflow) → se salta el gate
+#     (decisión consciente, p. ej. para una emergencia)
+#
+# SECRETS NECESARIOS (Settings → Secrets and variables → Actions)
+#   VPS_SSH_KEY → clave PRIVADA SSH (contenido completo del archivo)
+#   VPS_HOST    → IP o dominio del VPS
+#   VPS_USER    → usuario SSH (navdy7374, dueño del dominio)
+#
+# SI ALGO SALE MAL EN PRODUCCIÓN
+#   ssh al VPS → ~/scripts/rollback.sh last   (restaura el backup del paso 4)
+#
+# -------------------------------------------------------------
+# GLOSARIO RÁPIDO
+#   runner   → máquina virtual Ubuntu de GitHub donde corre el job.
+#              Se crea vacía para cada job y se destruye al terminar.
+#   job      → grupo de pasos que corre en UN runner.
+#   step     → un paso dentro del job (un comando o una acción).
+#   uses:    → ejecuta una acción ya hecha (p. ej. actions/checkout).
+#   run:     → ejecuta comandos de bash escritos aquí.
+#   needs:   → este job espera a que otro termine BIEN.
+#   env:     → variables de entorno disponibles en los comandos.
+#   ${{ }}   → expresión de GitHub: se sustituye ANTES de ejecutar
+#              (secrets.X, github.sha, github.event_name...).
+#   heredoc  → bloque  <<'ENDSSH' ... ENDSSH : texto que se envía tal
+#              cual como script al servidor por SSH.
+# =============================================================
+
+name: 🚀 Deploy WordPress a VPS
+
+on:
+  push:
+    branches: [ master ]
+  workflow_dispatch:
+
+# ── Concurrencia ────────────────────────────────────────────
+# Todos los deploys comparten el grupo "deploy-production".
+# cancel-in-progress: false → si llega un deploy nuevo mientras otro
+# corre, el nuevo ESPERA. Nunca se corta una copia a medias.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+# ── Permisos del token automático (GITHUB_TOKEN) ────────────
+# Por seguridad, todo de SOLO LECTURA (mínimo privilegio):
+#   contents      → leer el código del repo
+#   pull-requests → averiguar qué PR trajo este commit (gate)
+#   actions       → leer el resultado de los workflows del PR (gate)
+#   checks        → leer el check de SonarCloud del PR (gate)
+permissions:
+  contents: read
+  pull-requests: read
+  actions: read
+  checks: read
+
+# ── Configuración única: la usan todos los pasos ────────────
+#   SITE_URL    → URL que se comprueba al final (smoke test)
+#   LOCAL_BASE  → raíz de WordPress DENTRO del repositorio
+#   WP_ROOT     → raíz de WordPress EN EL SERVIDOR
+#   DEPLOY_DIRS → los ÚNICOS directorios que se despliegan.
+#                 Para añadir/quitar uno, cámbialo SOLO aquí.
+#                 ">-" une las líneas en una sola separada por
+#                 espacios: "wp-content/themes/flatsome-child wp-content/..."
+env:
+  SITE_URL: https://navdyelstore.it/
+  LOCAL_BASE: www/html/public_html
+  WP_ROOT: /home/navdyelstore.it/public_html
+  DEPLOY_DIRS: >-
+    wp-content/themes/flatsome-child
+    wp-content/plugins/solu-admin-utils
+    wp-content/plugins/solu-product-log-history
+    wp-content/plugins/solu-currencies-exchange-rate
+    wp-content/plugins/solu-generate-html
+    soluciones-tools
+
+jobs:
+
+  # ===========================================================
+  # JOB 1 — 🔎 Verificaciones previas (gate + sintaxis PHP)
+  # Si cualquiera de los dos falla, el job 2 (deploy) NO se ejecuta
+  # y en producción no se toca absolutamente nada.
+  # ===========================================================
+  check:
+    name: 🔎 Verificaciones previas
+    runs-on: ubuntu-latest
+    steps:
+
+      # ── 🚦 Gate: ¿el PR pasó todos sus checks? ─────────────
+      # if: solo en push a master. En lanzamiento manual se salta.
+      #
+      # Idea general:
+      #   Cuando mergeas un PR, GitHub crea en master un "merge commit"
+      #   (github.sha). Ese commit NO tiene checks propios: los checks
+      #   se ejecutaron sobre el último commit del PR ("head").
+      #   Así que el gate:
+      #     1. Pregunta a GitHub qué PR generó el merge commit.
+      #     2. Toma el commit head de ese PR.
+      #     3. Mira el resultado de los checks de ese commit.
+      #
+      # Herramientas usadas:
+      #   gh api → GitHub CLI (viene instalado en el runner). Llama a la
+      #            API de GitHub usando GH_TOKEN para autenticarse.
+      #   --jq   → filtra el JSON de la respuesta y devuelve solo lo útil.
+      - name: 🚦 Gate — checks del PR en verde
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}       # token para gh api
+          REPO: ${{ github.repository }}              # "cesar23/navdyelstore.it"
+          SHA: ${{ github.sha }}                      # merge commit en master
+          REQUIRED_WORKFLOWS: "CI|OWASP Dependency-Check"   # separados por |
+          SONAR_CHECK: "SonarCloud Code Analysis"     # nombre del check de la app
+        run: |
+          # ─────────────────────────────────────────────────────
+          # 1. ¿Qué PR generó este commit?
+          # ─────────────────────────────────────────────────────
+          # API: GET /repos/{repo}/commits/{sha}/pulls
+          #   → lista de PRs relacionados con ese commit.
+          # jq:
+          #   select(.merged_at != null ...) → solo PRs YA mergeados...
+          #   ... and .base.ref == "master")  → ...hacia master
+          #   first // empty                  → el primero, o nada si no hay
+          PR=$(gh api "repos/$REPO/commits/$SHA/pulls" \
+                 --jq '[.[] | select(.merged_at != null and .base.ref == "master")] | first // empty')
+
+          # Si no hay PR → alguien hizo push directo a master → bloquear
+          if [ -z "$PR" ]; then
+            echo "❌ Este commit llegó a master SIN Pull Request (push directo)."
+            echo "   Flujo correcto: dev → PR → checks en verde → Merge."
+            echo "   Emergencia: Actions → Deploy → Run workflow (salta el gate)."
+            exit 1
+          fi
+
+          # Extraer del JSON del PR su número y su último commit (head)
+          PR_NUM=$(echo "$PR" | jq -r '.number')
+          HEAD_SHA=$(echo "$PR" | jq -r '.head.sha')
+          # ${HEAD_SHA:0:7} → solo los 7 primeros caracteres (hash corto)
+          echo "🔗 PR #$PR_NUM — último commit del PR: ${HEAD_SHA:0:7}"
+
+          # ─────────────────────────────────────────────────────
+          # 2-3. Revisar los checks de ese commit.
+          # Si alguno sigue en curso (mergeaste rápido), se espera
+          # 30 s y se vuelve a mirar: hasta 30 veces = 15 minutos.
+          # ─────────────────────────────────────────────────────
+          for i in $(seq 1 30); do
+            PENDING=0   # 1 = hay algún check todavía corriendo
+            FAILED=0    # 1 = hay algún check en rojo
+            echo "── Comprobación $i/30"
+
+            # ── a) Workflows obligatorios: CI y OWASP ──────────
+            # API: GET /repos/{repo}/actions/runs?head_sha=...
+            #   → todas las ejecuciones de workflows de ese commit.
+            # jq paso a paso:
+            #   map(select(.event == "pull_request"))
+            #       → solo las del PR (ignora las del push a dev)
+            #   group_by(.name) | map(max_by(.run_number))
+            #       → por cada workflow, la ejecución MÁS RECIENTE
+            #         (si hiciste "Re-run", cuenta la última)
+            #   "\(.name)|\(.status)|\(.conclusion)"
+            #       → una línea por workflow, p. ej.
+            #         "CI|completed|success"
+            WF_RUNS=$(gh api "repos/$REPO/actions/runs?head_sha=$HEAD_SHA&per_page=100" \
+              --jq '.workflow_runs | map(select(.event == "pull_request")) | group_by(.name) | map(max_by(.run_number)) | .[] | "\(.name)|\(.status)|\(.conclusion)"')
+
+            # Convertir "CI|OWASP Dependency-Check" en una lista (array REQ)
+            IFS='|' read -ra REQ <<< "$REQUIRED_WORKFLOWS"
+
+            for W in "${REQ[@]}"; do
+              # Buscar la línea de este workflow. "|| true" evita que
+              # el paso aborte si grep no encuentra nada.
+              LINE=$(echo "$WF_RUNS" | grep "^$W|" || true)
+              # cut -d'|' -f2 → 2º campo (status), -f3 → 3º (conclusion)
+              STATUS=$(echo "$LINE" | cut -d'|' -f2)
+              CONCL=$(echo "$LINE" | cut -d'|' -f3)
+
+              # status:     queued / in_progress / completed
+              # conclusion: success / failure / cancelled / ...
+              if   [ -z "$LINE" ];               then echo "  ⏳ $W: aún no aparece"; PENDING=1
+              elif [ "$STATUS" != "completed" ]; then echo "  ⏳ $W: $STATUS"; PENDING=1
+              elif [ "$CONCL" = "success" ];     then echo "  ✅ $W"
+              else                                    echo "  ❌ $W: $CONCL"; FAILED=1
+              fi
+            done
+
+            # ── b) Quality Gate de SonarCloud ──────────────────
+            # No es un workflow nuestro: es un "check" que publica la
+            # app SonarQubeCloud. Se lee con otra API:
+            #   GET /repos/{repo}/commits/{sha}/check-runs
+            # jq: busca el check por nombre y devuelve "status|conclusion"
+            SQ=$(gh api "repos/$REPO/commits/$HEAD_SHA/check-runs?per_page=100" \
+              --jq "[.check_runs[] | select(.name == \"$SONAR_CHECK\")] | first // empty | \"\(.status)|\(.conclusion)\"")
+
+            # ${SQ%%|*} → lo que hay ANTES del | (status)
+            # ${SQ##*|} → lo que hay DESPUÉS del | (conclusion)
+            if   [ -z "$SQ" ];                    then echo "  ⏳ $SONAR_CHECK: aún no aparece"; PENDING=1
+            elif [ "${SQ%%|*}" != "completed" ];  then echo "  ⏳ $SONAR_CHECK: ${SQ%%|*}"; PENDING=1
+            elif [ "${SQ##*|}" = "success" ];     then echo "  ✅ $SONAR_CHECK"
+            else                                       echo "  ❌ $SONAR_CHECK: ${SQ##*|}"; FAILED=1
+            fi
+
+            # ── c) Decidir ─────────────────────────────────────
+            # Algo en rojo → cancelar YA (no tiene sentido esperar)
+            if [ "$FAILED" -eq 1 ]; then
+              echo "❌ El PR #$PR_NUM tiene checks en rojo → deploy CANCELADO."
+              echo "   Corrige en dev, abre un PR nuevo y mergea con todo en verde."
+              exit 1
+            fi
+            # Nada pendiente y nada en rojo → todo verde → seguir
+            [ "$PENDING" -eq 0 ] && { echo "✅ Gate superado — PR #$PR_NUM en verde"; exit 0; }
+            # Hay algo en curso → esperar 30 s y volver a mirar
+            sleep 30
+          done
+
+          # Se agotaron los 30 intentos con checks aún en curso
+          echo "❌ Pasaron 15 min y hay checks sin terminar → deploy CANCELADO."
+          echo "   Cuando terminen en verde: Actions → Deploy → Run workflow."
+          exit 1
+
+      # ── Descargar el código ───────────────────────────────
+      # El runner empieza vacío: hay que traer el código de master.
+      - name: 📥 Checkout
+        uses: actions/checkout@v5
+
+      # ── Instalar PHP 8.3 ──────────────────────────────────
+      # Misma versión que producción. coverage: none → sin Xdebug
+      # (aquí no se miden tests, así PHP va más rápido).
+      - name: 🐘 Setup PHP 8.3
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+
+      # ── Sintaxis PHP (php -l) ─────────────────────────────
+      # "php -l archivo.php" (lint) comprueba que el archivo se puede
+      # interpretar, SIN ejecutarlo. Un solo error de sintaxis tumbaría
+      # el sitio (pantalla blanca / error 500).
+      #   • si un directorio no existe en el repo → error
+      #   • revisa cada .php, salvo vendor/ (terceros) y tests/
+      #   • al final falla (exit 1) si hubo algún problema
+      - name: 🔎 php -l
+        run: |
+          ERR=0
+          # $DEPLOY_DIRS sin comillas → bash lo separa por espacios,
+          # así el for recorre un directorio en cada vuelta.
+          for DIR in $DEPLOY_DIRS; do
+            if [ ! -d "$LOCAL_BASE/$DIR" ]; then
+              echo "❌ No existe en el repo: $DIR"; ERR=1; continue
+            fi
+            # find ... -print0 + read -d '' → recorre los archivos de
+            # forma segura aunque el nombre tenga espacios.
+            while IFS= read -r -d '' f; do
+              php -l "$f" > /dev/null || { echo "❌ $f"; ERR=1; }
+            done < <(find "$LOCAL_BASE/$DIR" -name '*.php' \
+                       -not -path '*/vendor/*' -not -path '*/tests/*' -print0)
+            echo "✅ $DIR"
+          done
+          exit $ERR
+
+  # ===========================================================
+  # JOB 2 — 🚀 Despliegue
+  # needs: check → solo corre si el gate y la sintaxis PHP están bien.
+  # Es un runner NUEVO: no comparte nada con el job 1, por eso vuelve
+  # a hacer checkout.
+  # ===========================================================
+  deploy:
+    name: 🚀 Deploy a navdyelstore.it
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+
+      # ── 1. Descargar el código ─────────────────────────────
+      # Trae al runner la versión de master que se va a desplegar.
+      - name: 📥 Checkout
+        uses: actions/checkout@v5
+
+      # ── 2. Configurar SSH ──────────────────────────────────
+      # • install -m 700 -d ~/.ssh → crea la carpeta con permisos 700
+      #   (SSH rechaza carpetas con permisos abiertos).
+      # • Guarda la clave privada (secret VPS_SSH_KEY) con permisos 600.
+      # • Crea el alias "vps" en ~/.ssh/config: a partir de aquí basta
+      #   con "ssh vps" o "vps:/ruta" (no hay que repetir IP/usuario/clave).
+      #   <<EOF (sin comillas) → los ${{ secrets.* }} ya vienen sustituidos.
+      # • StrictHostKeyChecking accept-new → acepta la huella del servidor
+      #   la primera vez y la exige igual durante el resto del job.
+      # • ServerAliveInterval 30 → evita que la conexión se corte en
+      #   copias largas.
+      # • La última línea PRUEBA la conexión: si falla, el job se detiene
+      #   aquí, antes de tocar nada.
+      - name: 🔐 Configurar SSH
+        run: |
+          install -m 700 -d ~/.ssh
+          echo "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          cat > ~/.ssh/config <<EOF
+          Host vps
+            HostName ${{ secrets.VPS_HOST }}
+            User ${{ secrets.VPS_USER }}
+            IdentityFile ~/.ssh/deploy_key
+            StrictHostKeyChecking accept-new
+            ServerAliveInterval 30
+          EOF
+          chmod 600 ~/.ssh/config
+          ssh vps 'echo "✅ Conectado como $(whoami) en $(hostname)"'
+
+      # ── 3. Verificar el servidor antes de tocar nada ──────
+      # Se ejecuta EN EL SERVIDOR:
+      #   ssh vps "VAR='valor' bash -s" <<'ENDSSH' ... ENDSSH
+      #     • "bash -s"  → el servidor ejecuta el script que le llega
+      #                    por la entrada estándar (el bloque heredoc).
+      #     • VAR='...'  → así se pasan WP_ROOT y DEPLOY_DIRS al servidor
+      #                    (las variables del runner no viajan solas).
+      #     • 'ENDSSH' con comillas → el texto se envía TAL CUAL: los $
+      #                    se evalúan en el servidor, no en el runner.
+      #
+      # Comprueba:
+      #   • que el usuario SSH es dueño de su home
+      #   • que public_html existe y se puede escribir
+      #   • que cada directorio destino se puede escribir
+      #     (si no existe, solo avisa: rsync lo creará)
+      #   • espacio en disco (≥ 90 % = error, ≥ 75 % = aviso)
+      #   • que rsync está instalado en el servidor
+      # Si hay algún error, el deploy se cancela sin cambiar nada.
+      - name: 🔍 Verificar servidor
+        run: |
+          ssh vps "WP_ROOT='$WP_ROOT' DEPLOY_DIRS='$DEPLOY_DIRS' bash -s" <<'ENDSSH'
+            # Convertir el texto "dir1 dir2 dir3" en una lista (array DIRS)
+            read -ra DIRS <<< "$DEPLOY_DIRS"
+            ERRORS=0
+            # Funciones para mostrar resultados; fail() suma un error
+            ok()   { echo "  ✅ $1"; }
+            warn() { echo "  ⚠️  $1"; }
+            fail() { echo "  ❌ $1"; ERRORS=$((ERRORS + 1)); }
+
+            echo "👤 $(whoami)  🏠 $HOME"
+
+            echo "── Propiedad del home"
+            # stat -c '%U' → nombre del dueño de la carpeta
+            [ "$(stat -c '%U' "$HOME")" = "$(whoami)" ] && ok "dueño correcto" || fail "el usuario no es dueño de $HOME"
+
+            echo "── public_html"
+            # -d → existe y es carpeta   -w → se puede escribir
+            [ -d "$WP_ROOT" ] || fail "no existe $WP_ROOT"
+            [ -w "$WP_ROOT" ] && ok "escritura OK ($(stat -c '%U:%G %a' "$WP_ROOT"))" || fail "sin escritura en $WP_ROOT"
+
+            echo "── Directorios destino"
+            for DIR in "${DIRS[@]}"; do
+              if [ -d "$WP_ROOT/$DIR" ]; then
+                [ -w "$WP_ROOT/$DIR" ] && ok "$DIR" || fail "$DIR sin escritura"
+              else
+                warn "$DIR no existe — rsync lo creará"
+              fi
+            done
+
+            echo "── Disco"
+            # df → uso del disco; awk 'NR==2' → 2ª línea (la del disco);
+            # $5 → columna "Use%"; tr -d '%' → quitar el símbolo %
+            USE=$(df "$WP_ROOT" | awk 'NR==2{print $5}' | tr -d '%')
+            INFO=$(df -h "$WP_ROOT" | awk 'NR==2{print "libre="$4" uso="$5}')
+            if   [ "$USE" -ge 90 ]; then fail "$INFO — CRÍTICO"
+            elif [ "$USE" -ge 75 ]; then warn "$INFO"
+            else ok "$INFO"; fi
+
+            echo "── Herramientas"
+            # command -v → ¿existe ese programa en el servidor?
+            command -v rsync >/dev/null && ok "rsync" || fail "rsync no instalado"
+
+            # Algún error → exit 1 → el paso falla → el deploy se detiene
+            [ "$ERRORS" -eq 0 ] || { echo "❌ $ERRORS error(es) — deploy cancelado"; exit 1; }
+            echo "✅ Servidor listo"
+          ENDSSH
+
+      # ── 4. Backup de lo que hay ahora en producción ───────
+      # Se ejecuta EN EL SERVIDOR.
+      # • Copia cada directorio a ~/backups/AAAAMMDD_HHMMSS/
+      #   ANTES de sobrescribirlo con la versión nueva.
+      # • Guarda backup_info.txt (fecha, usuario, nº de directorios),
+      #   que es lo que muestra "rollback.sh list".
+      # • Conserva solo los 5 backups más recientes; borra los demás.
+      # Gracias a esto, ~/scripts/rollback.sh last restaura la
+      # versión anterior en segundos si el deploy rompe algo.
+      - name: 💾 Backup pre-deploy
+        run: |
+          ssh vps "WP_ROOT='$WP_ROOT' DEPLOY_DIRS='$DEPLOY_DIRS' bash -s" <<'ENDSSH'
+            read -ra DIRS <<< "$DEPLOY_DIRS"
+            BACKUP_BASE="$HOME/backups"
+            # date +%Y%m%d_%H%M%S → p. ej. 20261125_205200
+            BACKUP_DIR="$BACKUP_BASE/$(date +%Y%m%d_%H%M%S)"
+            mkdir -p "$BACKUP_DIR"
+            echo "📁 $BACKUP_DIR"
+
+            # Copiar cada directorio desplegable.
+            # basename → último trozo de la ruta (p. ej. "solu-admin-utils")
+            for DIR in "${DIRS[@]}"; do
+              if [ -d "$WP_ROOT/$DIR" ]; then
+                cp -r "$WP_ROOT/$DIR" "$BACKUP_DIR/$(basename "$DIR")"
+                echo "  ✅ $(basename "$DIR") — $(du -sh "$BACKUP_DIR/$(basename "$DIR")" | cut -f1)"
+              else
+                echo "  ⚠️  $(basename "$DIR") no existe en producción (se omite)"
+              fi
+            done
+
+            # Metadatos que muestra rollback.sh list
+            {
+              echo "fecha=$(date '+%Y-%m-%d %H:%M:%S')"
+              echo "usuario=$(whoami)"
+              echo "directorios=${#DIRS[@]}"
+              echo "wp_root=$WP_ROOT"
+            } > "$BACKUP_DIR/backup_info.txt"
+
+            # Conservar solo los últimos 5 backups:
+            #   ls -dt   → carpetas ordenadas de más nueva a más vieja
+            #   tail -n +6 → desde la 6ª en adelante (las que sobran)
+            ls -dt "$BACKUP_BASE"/[0-9]* 2>/dev/null | tail -n +6 | while read -r OLD; do
+              rm -rf "$OLD"; echo "  🗑️  Eliminado: $(basename "$OLD")"
+            done
+            echo "✅ Backup completado"
+          ENDSSH
+
+      # ── 5. Copiar los archivos al servidor (rsync) ────────
+      # Se ejecuta EN EL RUNNER y envía al servidor por SSH.
+      # rsync solo transfiere lo que CAMBIÓ (más rápido que copiar todo).
+      # Para cada directorio de DEPLOY_DIRS:
+      #   -a                  → copia recursiva conservando estructura
+      #   -z                  → comprime durante la transferencia
+      #   --delete            → borra en el servidor lo que ya no está
+      #                         en el repo (solo dentro de ese directorio)
+      #   --itemize-changes   → muestra en el log qué archivo cambió:
+      #                           >f+++++++++  archivo nuevo
+      #                           >f.st......  archivo modificado
+      #                           *deleting    archivo borrado
+      #   --no-times / --omit-dir-times → no intenta copiar fechas
+      #                         (evita errores de permisos en el VPS)
+      #   --exclude=...       → NO sube archivos de desarrollo:
+      #                         tests, coverage, config de phpunit,
+      #                         composer.lock, README y vendor/
+      #                         (vendor/ solo se usa en el CI para phpunit;
+      #                          los plugins solu-* no lo necesitan en producción)
+      # La "/" final en origen y destino → copia el CONTENIDO de la carpeta.
+      # Nota: lo excluido tampoco se borra en el servidor.
+      #
+      # Códigos de salida de rsync:
+      #   0     → OK
+      #   23/24 → atributos menores o archivo desaparecido → no crítico
+      #   otro  → error real → el paso falla
+      # GitHub ejecuta los scripts con "bash -e" (se detiene al primer
+      # error). "&& RC=0 || RC=$?" guarda el código de salida SIN que
+      # bash -e corte el script, para poder decidir con el case.
+      - name: 📂 Sincronizar directorios (rsync)
+        run: |
+          GLOBAL_ERROR=0
+          for DIR in $DEPLOY_DIRS; do
+            echo "── $DIR"
+            rsync -az --delete --itemize-changes \
+              --no-times --omit-dir-times \
+              --exclude='.phpunit.cache/' \
+              --exclude='.phpunit.result.cache' \
+              --exclude='tests/' \
+              --exclude='coverage/' \
+              --exclude='phpunit.xml' \
+              --exclude='composer.lock' \
+              --exclude='README.md' \
+              --exclude='vendor/' \
+              "$LOCAL_BASE/$DIR/" "vps:$WP_ROOT/$DIR/" \
+              && RC=0 || RC=$?
+            case "$RC" in
+              0)     echo "  ✅ OK" ;;
+              23|24) echo "  ⚠️  exit $RC (no crítico)" ;;
+              *)     echo "  ❌ rsync falló (exit $RC)"; GLOBAL_ERROR=1 ;;
+            esac
+          done
+          [ "$GLOBAL_ERROR" -eq 0 ] || { echo "❌ Revisar logs — usa rollback.sh si el sitio quedó mal"; exit 1; }
+          echo "✅ Todos los directorios sincronizados"
+
+      # ── 6. Permisos y limpieza de caché ───────────────────
+      # Se ejecuta EN EL SERVIDOR.
+      # • Busca el binario de PHP (LiteSpeed, CloudLinux o sistema):
+      #   prueba rutas típicas y se queda con la primera que existe.
+      # • Descarga wp-cli.phar en ~/ si no existe (solo la 1ª vez).
+      #   wp() es una función "atajo" para no repetir PHP + phar + ruta.
+      # • [1/3] Permisos estándar de WordPress en lo desplegado:
+      #         carpetas 755 (rwxr-xr-x), archivos 644 (rw-r--r--).
+      #         find ... -exec chmod ... {} + → aplica a todos de una vez.
+      # • [2/3] Purga la caché de LiteSpeed con WP-CLI, para que los
+      #         visitantes vean los cambios al momento.
+      # • [3/3] Fallback: borra los CSS/JS combinados que LiteSpeed
+      #         guarda en disco, por si el purge no funcionó.
+      - name: ⚙️ Permisos y caché
+        run: |
+          ssh vps "WP_ROOT='$WP_ROOT' DEPLOY_DIRS='$DEPLOY_DIRS' bash -s" <<'ENDSSH'
+            read -ra DIRS <<< "$DEPLOY_DIRS"
+            WP_CLI_PHAR="$HOME/wp-cli.phar"
+
+            # Detectar PHP: rutas típicas de LiteSpeed / CloudLinux / sistema
+            # [ -x "$p" ] → ¿existe y es ejecutable?  break → dejar de buscar
+            PHP_BIN=""
+            for p in /usr/local/lsws/lsphp83/bin/php /usr/local/lsws/lsphp82/bin/php \
+                     /usr/local/lsws/lsphp81/bin/php /opt/alt/php83/usr/bin/php \
+                     /opt/alt/php82/usr/bin/php /opt/alt/php81/usr/bin/php /usr/bin/php; do
+              [ -x "$p" ] && { PHP_BIN="$p"; break; }
+            done
+            # Si ninguna ruta sirvió, usar el "php" que haya en el PATH
+            [ -n "$PHP_BIN" ] || PHP_BIN=$(command -v php || true)
+            echo "🐘 PHP: ${PHP_BIN:-no encontrado}"
+
+            # WP-CLI: se descarga una vez y se reutiliza en cada deploy
+            if [ ! -f "$WP_CLI_PHAR" ]; then
+              curl -sSL https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar -o "$WP_CLI_PHAR" \
+                && chmod +x "$WP_CLI_PHAR" && echo "⬇️  WP-CLI descargado"
+            fi
+            # Atajo: "wp core version" = php wp-cli.phar --path=... core version
+            wp() { "$PHP_BIN" "$WP_CLI_PHAR" --allow-root --path="$WP_ROOT" "$@"; }
+
+            echo "=== [1/3] Permisos (dirs 755 / files 644)"
+            for DIR in "${DIRS[@]}"; do
+              FULL="$WP_ROOT/$DIR"
+              [ -d "$FULL" ] || { echo "  ⚠️  $DIR no encontrado"; continue; }
+              find "$FULL" -type d -exec chmod 755 {} +
+              find "$FULL" -type f -exec chmod 644 {} +
+              echo "  ✅ $DIR"
+            done
+
+            echo "=== [2/3] Purge LiteSpeed"
+            if [ -n "$PHP_BIN" ] && [ -f "$WP_CLI_PHAR" ]; then
+              echo "  WordPress $(wp core version 2>/dev/null || echo '?')"
+              wp litespeed-purge all && echo "  ✅ litespeed-purge all" || echo "  ⚠️  purge falló (se aplica fallback)"
+            fi
+
+            echo "=== [3/3] Fallback — caché en disco"
+            rm -rf "$WP_ROOT/wp-content/litespeed/css/" "$WP_ROOT/wp-content/litespeed/js/" "$WP_ROOT/wp-content/cache/" 2>/dev/null
+            echo "  ✅ litespeed/css, litespeed/js, cache/"
+          ENDSSH
+
+      # ── 7. Smoke test: ¿el sitio sigue en pie? ────────────
+      # Se ejecuta EN EL RUNNER (desde fuera, como un visitante).
+      # Espera 5 s y pide la portada:
+      #   -s           → sin barra de progreso
+      #   -o /dev/null → descarta el HTML (solo interesa el código)
+      #   -w "%{http_code}" → imprime el código HTTP (200, 301, 500...)
+      #   -L           → sigue redirecciones (http → https, etc.)
+      #   --max-time 30 → si tarda más de 30 s, se rinde
+      # Resultado:
+      #   • 2xx/3xx/4xx → el sitio responde → deploy OK
+      #   • 5xx o 000 (sin respuesta) → algo se rompió → el job falla
+      # Si falla: ssh al VPS → ~/scripts/rollback.sh last
+      - name: 🌐 Smoke test
+        run: |
+          sleep 5
+          CODE=$(curl -s -o /dev/null -w "%{http_code}" -L --max-time 30 "$SITE_URL")
+          echo "HTTP $CODE ← $SITE_URL"
+          if [ "$CODE" -ge 500 ] || [ "$CODE" = "000" ]; then
+            echo "❌ El sitio no responde bien tras el deploy"
+            echo "   Rollback: ssh al VPS → ~/scripts/rollback.sh last"
+            exit 1
+          fi
+          echo "🎉 Deploy OK — $(date '+%Y-%m-%d %H:%M:%S')"
