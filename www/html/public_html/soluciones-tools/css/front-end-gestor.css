@@ -1,0 +1,174 @@
+/*  version: 2.0.0 */
+/* Ocultar Query builder del flatsome que aparece en front y permite la edición de la web */
+.tooltipster-show, .tooltipster-content {
+    display: none !important;
+}
+
+/*
+=======================================================
+ Menú flotante de accesos rápidos al panel admin
+=======================================================
+*/
+
+#admin-quick-nav {
+    position: fixed;
+    top: 16px;
+    left: 16px;
+    z-index: 99999;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+/* Botón circular disparador con el ícono de WordPress */
+#admin-quick-nav-trigger {
+    position: relative;
+    width: 46px;
+    height: 46px;
+    border: none;
+    border-radius: 50%;
+    background-color: #23282d; /* Gris oscuro estilo wp-admin */
+    color: #e63946; /* Rojo */
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    border: 2px solid #e63946; /* Contorno rojo */
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+    box-sizing: border-box;
+    transition: background-color 0.2s ease, transform 0.2s ease, border-color 0.2s ease;
+    padding: 0;
+    z-index: 1;
+}
+
+#admin-quick-nav-trigger .dashicons {
+    font-size: 24px;
+    width: 24px;
+    height: 24px;
+    line-height: 1;
+}
+
+#admin-quick-nav-trigger:hover,
+#admin-quick-nav.is-open #admin-quick-nav-trigger {
+    background-color: #c1121f; /* Rojo al activar */
+    color: #fff;
+    border-color: #fff;
+    transform: scale(1.05);
+}
+
+/* Anillo de pulso: dos ondas concéntricas expandiéndose desde el botón */
+#admin-quick-nav-trigger::before,
+#admin-quick-nav-trigger::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 100%;
+    height: 100%;
+    border-radius: 50%;
+    background-color: rgba(230, 57, 70, 0.55); /* Rojo translúcido */
+    transform: translate(-50%, -50%) scale(1);
+    z-index: -1;
+    animation: adminQuickNavPulse 2.4s ease-out infinite;
+    pointer-events: none;
+}
+
+#admin-quick-nav-trigger::after {
+    animation-delay: 1.2s; /* Segunda onda desfasada para efecto continuo */
+}
+
+/* Pausar el pulso mientras el menú está abierto, para que no distraiga */
+#admin-quick-nav:hover #admin-quick-nav-trigger::before,
+#admin-quick-nav:hover #admin-quick-nav-trigger::after,
+#admin-quick-nav.is-open #admin-quick-nav-trigger::before,
+#admin-quick-nav.is-open #admin-quick-nav-trigger::after {
+    animation-play-state: paused;
+    opacity: 0;
+}
+
+@keyframes adminQuickNavPulse {
+    0% {
+        transform: translate(-50%, -50%) scale(1);
+        opacity: 0.55;
+    }
+    100% {
+        transform: translate(-50%, -50%) scale(2.1);
+        opacity: 0;
+    }
+}
+
+/* Respeta la preferencia del usuario de reducir animaciones */
+@media (prefers-reduced-motion: reduce) {
+    #admin-quick-nav-trigger::before,
+    #admin-quick-nav-trigger::after {
+        animation: none;
+        display: none;
+    }
+}
+
+/* Lista de accesos rápidos (oculta por defecto) */
+#admin-quick-nav-menu {
+    list-style: none;
+    margin: 8px 0 0;
+    padding: 6px;
+    background-color: #23282d;
+    border-radius: 10px;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+
+    opacity: 0;
+    visibility: hidden;
+    transform: translateY(-6px);
+    transition: opacity 0.2s ease, transform 0.2s ease, visibility 0.2s;
+}
+
+/* Mostrar el menú al pasar el mouse por el contenedor o cuando está abierto por click */
+#admin-quick-nav:hover #admin-quick-nav-menu,
+#admin-quick-nav.is-open #admin-quick-nav-menu {
+    opacity: 1;
+    visibility: visible;
+    transform: translateY(0);
+}
+
+#admin-quick-nav-menu li + li {
+    margin-top: 2px;
+}
+
+#admin-quick-nav-menu a {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border-radius: 6px;
+    color: #fff;
+    text-decoration: none;
+    font-size: 13px;
+    white-space: nowrap;
+    transition: background-color 0.15s ease;
+}
+
+#admin-quick-nav-menu a:hover {
+    background-color: #c1121f;
+}
+
+#admin-quick-nav-menu .dashicons {
+    font-size: 18px;
+    width: 18px;
+    height: 18px;
+    color: #e63946;
+    flex-shrink: 0;
+}
+
+#admin-quick-nav-menu a:hover .dashicons {
+    color: #fff;
+}
+
+/* Responsive: en pantallas pequeñas reducir un poco el tamaño */
+@media (max-width: 480px) {
+    #admin-quick-nav {
+        top: 10px;
+        left: 10px;
+    }
+
+    #admin-quick-nav-trigger {
+        width: 40px;
+        height: 40px;
+    }
+}

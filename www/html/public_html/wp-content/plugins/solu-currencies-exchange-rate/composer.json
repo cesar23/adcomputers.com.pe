@@ -1,0 +1,20 @@
+{
+  "name": "cesar23/solu-currencies-exchange-rate",
+  "description": "Tests para el plugin Solu Currencies Exchange",
+  "type": "wordpress-plugin",
+  "version": "1.0.0",
+  "require-dev": {
+    "phpunit/phpunit": "^11",
+    "mockery/mockery": "^1.6",
+    "brain/monkey": "^2.7"
+  },
+  "autoload-dev": {
+    "psr-4": {
+      "SoluCurrencies\\Tests\\": "tests/"
+    }
+  },
+  "scripts": {
+    "test": "phpunit -c phpunit.xml --no-coverage",
+    "test-coverage": "phpunit -c phpunit.xml --coverage-clover=coverage/clover.xml --coverage-html=coverage/html --coverage-text"
+  }
+}

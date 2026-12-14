@@ -1,0 +1,62 @@
+# .github/workflows/dependency-check.yml
+name: OWASP Dependency-Check
+
+on:
+  push:
+    branches: [ dev ]
+  #  pull_request:
+  #    branches: [ dev, master ]
+  schedule:
+    - cron: '0 2 * * 1'  # Lunes 02:00 UTC = domingo 21:00 hora Lima
+  # Permite lanzarlo manualmente desde Actions → Run workflow
+  workflow_dispatch:
+
+jobs:
+  dependency-check:
+    name: Scan dependencies
+    runs-on: ubuntu-latest
+    permissions:
+      security-events: write
+      contents: read
+
+    steps:
+
+      - name: Checkout del repositorio
+        uses: actions/checkout@v4
+
+      - name: Cache de la base de datos NVD
+        uses: actions/cache@v4
+        with:
+          path: ~/.dependency-check/data
+          key: dependency-check-data-${{ runner.os }}
+          restore-keys: |
+            dependency-check-data-
+
+      # --nodeAuditSkipDevDependencies / --nodePackageSkipDevDependencies:
+      # ignora devDependencies de npm (ESLint y su árbol), que no se
+      # despliegan a producción. Evita que un aviso del tooling rompa el gate.
+      - name: Ejecutar OWASP Dependency-Check
+        uses: dependency-check/Dependency-Check_Action@main
+        env:
+          JAVA_HOME: /opt/jdk
+        with:
+          project: 'navdyelstore'
+          path: '.'
+          format: 'ALL'
+          args: >
+            --enableExperimental
+            --disableOssIndex
+            --nvdApiKey ${{ secrets.NVD_API_KEY }}
+            --failOnCVSS 7
+            --junitFailOnCVSS 7
+            --nodeAuditSkipDevDependencies
+            --nodePackageSkipDevDependencies
+            --suppression "dependency-check-suppressions.xml"
+
+      - name: Subir reporte como artefacto
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dependency-check-report
+          path: reports/
+          retention-days: 30

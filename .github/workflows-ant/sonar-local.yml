@@ -1,0 +1,44 @@
+# .github/workflows/sonar-local.yml
+name: SonarQube Local Analysis
+
+on:
+  push:
+    branches: [ "other" ]   # ← cambia a tu rama principal
+  workflow_dispatch:
+
+jobs:
+  sonarqube:
+    name: SonarQube Scan
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout del repositorio
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Igual que tu sonarcloud.yml: PHP + cobertura
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          tools: composer:v2
+          coverage: xdebug
+
+      - name: Install dependencies
+        run: |
+          cd www/html/public_html/wp-content/plugins/solu-admin-utils
+          composer install --no-interaction --prefer-dist
+
+      - name: Run PHPUnit with coverage
+        run: |
+          cd www/html/public_html/wp-content/plugins/solu-admin-utils
+          XDEBUG_MODE=coverage vendor/bin/phpunit \
+            --coverage-clover=coverage/clover.xml \
+            --testdox
+
+      - name: SonarQube Scan
+        uses: SonarSource/sonarqube-scan-action@v4   # ← versión actualizada
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}  # variable, no secret

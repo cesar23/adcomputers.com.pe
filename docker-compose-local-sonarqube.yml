@@ -1,0 +1,80 @@
+services:
+  sonar:
+    image: sonarqube:community
+    container_name: ${COMPOSE_PROJECT_NAME}-sonarcommunity
+    volumes:
+      - sonarqube_data:/opt/sonarqube/data
+      - sonarqube_logs:/opt/sonarqube/logs
+      - sonarqube_extensions:/opt/sonarqube/extensions
+    environment:
+      - SONAR_ES_BOOTSTRAP_CHECKS_DISABLE=true
+      - TZ=${TZ}
+    ports:
+      - 9001:9000
+    networks:
+      - sonar
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9000/api/system/status | grep -q '\"status\":\"UP\"'"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 120s
+
+  ngrok:
+    image: ngrok/ngrok:latest
+    container_name: ${COMPOSE_PROJECT_NAME}-ngrok
+    environment:
+      - NGROK_AUTHTOKEN=${NGROK_AUTHTOKEN}
+      - TZ=${TZ}
+    command:
+      - "start"
+      - "--all"
+      - "--config"
+      - "/etc/ngrok.yml"
+    ports:
+      - 4040:4040
+    volumes:
+      - ./ngrok.yml:/etc/ngrok.yml
+    networks:
+      - sonar
+    restart: unless-stopped
+    depends_on:
+      sonar:
+        condition: service_healthy
+
+networks:
+  sonar:
+
+volumes:
+  sonarqube_data:
+    external: false
+  sonarqube_logs:
+    external: false
+  sonarqube_extensions:
+    external: false
+
+# ==========================================================
+# COMANDOS
+#
+# Levantar (primera vez o tras cambios):
+#   docker compose -f docker-compose-local-sonarqube.yml --env-file .env.ngrok up -d
+#
+# Ver estado de los contenedores (health incluido):
+#   docker compose -f docker-compose-local-sonarqube.yml --env-file .env.ngrok ps
+#
+# Logs en tiempo real:
+#   docker compose -f docker-compose-local-sonarqube.yml --env-file .env.ngrok logs -f
+#   docker compose -f docker-compose-local-sonarqube.yml --env-file .env.ngrok logs -f sonar
+#   docker compose -f docker-compose-local-sonarqube.yml --env-file .env.ngrok logs -f ngrok
+#
+# Reiniciar un servicio:
+#   docker compose -f docker-compose-local-sonarqube.yml --env-file .env.ngrok restart sonar
+#   docker compose -f docker-compose-local-sonarqube.yml --env-file .env.ngrok restart ngrok
+#
+# Bajar (conserva volúmenes):
+#   docker compose -f docker-compose-local-sonarqube.yml --env-file .env.ngrok down
+#
+# Bajar y eliminar volúmenes ⚠️ borra todos los datos de Sonar:
+#   docker compose -f docker-compose-local-sonarqube.yml --env-file .env.ngrok down -v
+# ==========================================================

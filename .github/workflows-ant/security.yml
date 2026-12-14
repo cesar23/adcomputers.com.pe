@@ -1,0 +1,153 @@
+# .github/workflows/security.yml
+# =============================================================
+# Seguridad — OWASP Dependency-Check (SCA: análisis de dependencias)
+# =============================================================
+#
+# ¿PARA QUÉ SIRVE?
+#   Busca vulnerabilidades CONOCIDAS (CVEs) en las librerías de
+#   terceros que usa el proyecto: composer.lock, JS empaquetado
+#   (jQuery, Bootstrap...), package-lock.json...
+#   No revisa TU código (eso lo hace SonarCloud), sino lo que
+#   incluyes de otros.
+#
+# CONCEPTOS
+#   CVE   → identificador público de una vulnerabilidad conocida
+#           (p. ej. CVE-2026-24765). Lo publica la NVD (EE. UU.).
+#   CVSS  → puntuación de gravedad de 0 a 10:
+#             0.1–3.9 baja · 4.0–6.9 media · 7.0–8.9 alta · 9.0–10 crítica
+#   SCA   → Software Composition Analysis: analizar las "piezas"
+#           de terceros con las que está construido tu software.
+#   GHSA  → aviso de seguridad de GitHub (similar a un CVE).
+#
+# ¿CÓMO FUNCIONA?
+#   1. Detecta qué librerías y versiones hay en el repo.
+#   2. Las compara con la base de datos de CVEs.
+#   3. Si alguna versión tiene una vulnerabilidad de CVSS ≥ 7 → falla.
+#
+# ¿CUÁNDO CORRE?
+#   • push a dev             → aviso temprano
+#   • pull request → master  → parte del filtro (el gate del deploy
+#                              exige que esté en verde)
+#   • lunes 02:00 UTC        → (domingo 21:00 hora Lima) revisa MASTER,
+#                              lo que está en producción. Detecta CVEs
+#                              publicados DESPUÉS del deploy, aunque no
+#                              hayas cambiado nada de código.
+#   • manual                 → Actions → OWASP Dependency-Check → Run workflow
+#
+# SI FALLA
+#   1. Descarga el reporte: Actions → la ejecución → Artifacts →
+#      dependency-check-report → abre dependency-check-report.html
+#   2. Mira qué librería y qué CVE es.
+#   3. Decide:
+#      • Actualizar la librería a la versión parcheada (lo normal).
+#      • Si es un FALSO POSITIVO (la herramienta confundió la librería),
+#        añádelo a dependency-check-suppressions.xml explicando por qué.
+#
+# REQUISITOS
+#   • Secret NVD_API_KEY (https://nvd.nist.gov/developers/request-an-api-key)
+# =============================================================
+
+name: OWASP Dependency-Check
+
+# ── Disparadores ────────────────────────────────────────────
+#   schedule / cron '0 2 * * 1' → minuto 0, hora 2 (UTC), cualquier día
+#                                 del mes, cualquier mes, día 1 = lunes.
+#   Formato cron: minuto hora día-del-mes mes día-de-la-semana
+#   Nota: GitHub puede retrasar los cron unos minutos u horas.
+on:
+  push:
+    branches: [ dev ]
+  pull_request:
+    branches: [ master ]
+  schedule:
+    - cron: '0 2 * * 1'
+  workflow_dispatch:
+
+# ── Concurrencia ────────────────────────────────────────────
+# Un push nuevo cancela el escaneo anterior de la misma rama/PR
+# (solo importa el resultado del código más reciente).
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dependency-check:
+    name: 🛡️ Scan dependencies
+    runs-on: ubuntu-latest
+
+    # Permisos del token automático de GitHub:
+    #   security-events: write → publicar resultados de seguridad
+    #   contents: read         → leer el código
+    permissions:
+      security-events: write
+      contents: read
+
+    steps:
+
+      # ── Descargar el código ───────────────────────────────
+      # ref: decide qué rama se descarga.
+      #   • En el escaneo semanal (schedule) se fuerza "master", que es
+      #     la que está en producción, aunque la rama por defecto del
+      #     repositorio sea otra.
+      #   • En los demás casos ('') → la rama/commit del evento.
+      # Sintaxis: condición && 'valor_si' || 'valor_no'  (como un if corto)
+      - name: 📥 Checkout
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'master' || '' }}
+
+      # ── Escaneo ───────────────────────────────────────────
+      # Analiza todo el repositorio (path: '.').
+      #   project: nombre que aparece en el reporte
+      #   format: 'ALL' → genera HTML, JSON, XML, CSV, SARIF, JUnit...
+      # Argumentos (args):
+      #   --enableExperimental        → analizadores extra (p. ej. composer.lock)
+      #   --disableOssIndex           → no usa OSS Index (requiere cuenta aparte)
+      #   --nvdApiKey                 → clave de la NVD
+      #   --failOnCVSS 7              → falla si hay alguna vulnerabilidad ≥ 7
+      #   --junitFailOnCVSS 7         → mismo umbral en el reporte JUnit
+      #   --nodeAuditSkipDevDependencies   ┐ ignora devDependencies de npm
+      #   --nodePackageSkipDevDependencies ┘ (ESLint): no van a producción.
+      #                                      Por esto empezó a fallar en julio
+      #                                      (brace-expansion / js-yaml).
+      #   --suppression               → archivo de falsos positivos aceptados
+      #
+      # JAVA_HOME: la herramienta está hecha en Java; indica dónde está.
+      #
+      # Nota: esta acción ya trae la base de datos de CVEs dentro de su
+      # imagen Docker (se actualiza a diario) y la usa con --noupdate.
+      # Por eso se eliminó el antiguo paso "Cache NVD": nunca guardaba nada.
+      #
+      # Nota: @main sigue la última versión de la acción. Más adelante
+      # conviene fijarla a una versión concreta (cadena de suministro:
+      # si alguien comprometiera esa rama, ejecutarías su código).
+      - name: 🛡️ Ejecutar OWASP Dependency-Check
+        uses: dependency-check/Dependency-Check_Action@main
+        env:
+          JAVA_HOME: /opt/jdk
+        with:
+          project: 'navdyelstore'
+          path: '.'
+          format: 'ALL'
+          args: >
+            --enableExperimental
+            --disableOssIndex
+            --nvdApiKey ${{ secrets.NVD_API_KEY }}
+            --failOnCVSS 7
+            --junitFailOnCVSS 7
+            --nodeAuditSkipDevDependencies
+            --nodePackageSkipDevDependencies
+            --suppression "dependency-check-suppressions.xml"
+
+      # ── Guardar el reporte ────────────────────────────────
+      # if: always() → se sube SIEMPRE, también si el escaneo falló,
+      # que es justo cuando más se necesita para ver qué CVE fue.
+      # Dónde verlo: Actions → la ejecución → Artifacts → dependency-check-report
+      # retention-days: 30 → GitHub lo borra a los 30 días.
+      - name: 📤 Subir reporte
+        uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: dependency-check-report
+          path: reports/
+          retention-days: 30

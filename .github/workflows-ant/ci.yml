@@ -1,0 +1,419 @@
+# .github/workflows/ci.yml
+# =============================================================
+# CI — Integración continua (calidad ANTES de producción)
+# =============================================================
+#
+# ¿PARA QUÉ SIRVE?
+#   Comprueba que el código está bien ANTES de que llegue a master.
+#   Si algo falla en el PR, NO se mergea (y el gate de deploy.yml
+#   bloquea el despliegue aunque lo mergees).
+#
+# ¿QUÉ HACE? (4 jobs)
+#
+#   🔑 secrets ──┐
+#   🧹 lint    ──┼── corren EN PARALELO (no dependen entre sí)
+#   🧪 phpunit ──┘
+#        │
+#        └──► 📊 sonarcloud   (needs: phpunit → espera a que los tests
+#                              pasen y usa su coverage)
+#
+# ¿CUÁNDO CORRE Y QUÉ HACE EN CADA CASO?
+#
+#   Evento                  │ Gitleaks │ ESLint │ PHPUnit │ SonarCloud
+#   ────────────────────────┼──────────┼────────┼─────────┼────────────────────
+#   push a dev              │    ✅    │   ✅   │   ✅    │  ❌ (plan Free no
+#                           │          │        │         │     permite ramas)
+#   pull request → master   │    ✅    │   ✅   │   ✅    │  ✅ análisis del PR
+#                           │          │        │         │     (Quality Gate)
+#   push a master (merge)   │    ❌    │   ❌   │   ✅    │  ✅ rama principal
+#                           │          │        │         │     (panel Overview)
+#   manual                  │ según la rama elegida (igual que su push)
+#
+#   ¿Por qué PHPUnit en master? Solo para generar el coverage que
+#   SonarCloud necesita al actualizar el panel de la rama principal.
+#   NO bloquea el deploy: deploy.yml es un workflow independiente.
+#
+#   ¿Por qué push a dev Y pull request? Son momentos distintos:
+#     • push a dev → te avisa mientras trabajas
+#     • PR         → prueba el código YA MEZCLADO con master (GitHub
+#                    crea un commit temporal de merge y lo prueba).
+#                    Es el resultado que mira el gate del deploy.
+#
+# PLAN FREE DE SONARCLOUD
+#   Solo analiza la rama principal (master) y los Pull Requests.
+#   Las ramas como "dev" requieren plan de pago.
+#
+# REQUISITOS
+#   • Secret SONAR_CLOUD_TOKEN (SonarCloud → My Account → Security)
+#   • "Automatic Analysis" desactivado en el proyecto de SonarCloud
+#   • App "SonarQubeCloud" de GitHub con acceso a este repositorio
+#     (sin ella el análisis de PR falla con "Could not find the pullrequest")
+#   • sonar-project.properties en la raíz del repo
+#
+# PROBAR LO MISMO EN LOCAL → ver comands_devops_deploy.md
+#
+# -------------------------------------------------------------
+# GLOSARIO RÁPIDO
+#   runner     → máquina virtual Ubuntu de GitHub donde corre un job.
+#                Cada job tiene SU runner, vacío, que se borra al final.
+#   job        → grupo de pasos que corre en un runner.
+#   step       → un paso: un comando (run:) o una acción (uses:).
+#   needs:     → el job espera a que otro termine BIEN.
+#   if:        → el job/paso solo corre si se cumple la condición.
+#   artifact   → archivo que un job guarda para que otro job lo use
+#                (los runners no comparten disco).
+#   ${{ }}     → expresión de GitHub, se resuelve ANTES de ejecutar.
+#   github.event_name → qué disparó el workflow: push, pull_request...
+#   github.ref_name   → nombre de la rama: dev, master...
+# =============================================================
+
+name: CI
+
+# ── Disparadores ────────────────────────────────────────────
+#   push         → al subir commits a dev o a master
+#   pull_request → al abrir un PR hacia master o al actualizarlo
+#                  (cada push a dev con el PR abierto lo re-ejecuta)
+#   workflow_dispatch → botón "Run workflow" en la pestaña Actions
+on:
+  push:
+    branches: [ dev, master ]
+  pull_request:
+    branches: [ master ]
+  workflow_dispatch:
+
+# ── Concurrencia ────────────────────────────────────────────
+# Agrupa las ejecuciones por rama/PR (github.ref).
+# cancel-in-progress: true → si haces otro push mientras el CI anterior
+# sigue corriendo, se cancela el viejo: solo importa el último código
+# (y se ahorran minutos).
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# ── Permisos del token automático (GITHUB_TOKEN) ────────────
+# Mínimo privilegio: solo lectura. Un job concreto puede pedir más
+# (Gitleaks pide "pull-requests: write" para comentar en el PR).
+permissions:
+  contents: read
+  pull-requests: read
+
+# ── Variables comunes a todos los jobs ──────────────────────
+env:
+  # Ruta del plugin que tiene tests (se reutiliza en varios pasos)
+  PLUGIN_DIR: www/html/public_html/wp-content/plugins/solu-admin-utils
+
+jobs:
+
+  # ===========================================================
+  # JOB 0 — 🔑 Escaneo de secretos (Gitleaks)
+  # -----------------------------------------------------------
+  # ¿Qué es un secreto? Contraseñas, tokens, claves API, claves SSH
+  # privadas, credenciales de base de datos...
+  #
+  # ¿Por qué importa? Un secreto en git queda en el historial PARA
+  # SIEMPRE, aunque luego borres el archivo (git log -p lo recupera).
+  #
+  # ¿Qué hace? Compara archivos y commits contra cientos de patrones
+  # conocidos (AWS, Stripe, GitHub, "BEGIN PRIVATE KEY",
+  # "password=...") y falla si encuentra alguno.
+  #
+  # ¿QUÉ PARTE DEL PROYECTO REVISA? (importante)
+  #   NO revisa los archivos tal como están hoy, sino el HISTORIAL
+  #   de git: las líneas AÑADIDAS o MODIFICADAS en cada commit
+  #   (lo que muestra "git log -p"). El rango depende del evento:
+  #
+  #     Evento             │ Qué commits revisa
+  #     ───────────────────┼──────────────────────────────────────
+  #     push a dev         │ solo los commits de ESE push
+  #     pull_request       │ todos los commits del PR (los que hay
+  #                        │ en dev y no en master)
+  #     manual (Run        │ TODO el historial, desde el primer
+  #     workflow)          │ commit → auditoría completa
+  #
+  #   Consecuencias:
+  #     • Es rápido: en cada push/PR solo mira lo NUEVO.
+  #     • De cada commit mira solo las líneas que cambiaron: si un
+  #       archivo ya tenía un secreto de hace meses y hoy tocas otra
+  #       línea, NO lo verá. Para lo antiguo → escaneo completo
+  #       de vez en cuando (Actions → CI → Run workflow, o en local).
+  #     • Solo ve lo que está en git: .env, wp-config.php, data/...
+  #       están en .gitignore y nunca llegan a escanearse (correcto:
+  #       lo que no se sube, no se filtra).
+  #
+  # Si encuentra algo REAL → rotar (cambiar) el secreto y sacarlo del
+  #                          código (a .env o GitHub Secrets).
+  # Si es FALSO POSITIVO   → añadir su "Fingerprint" (sale en el log)
+  #                          a .gitleaksignore
+  #   El Fingerprint es commit:archivo:regla:línea → ignora SOLO ese
+  #   hallazgo en ese commit; un secreto nuevo en el mismo archivo
+  #   se seguirá detectando.
+  #
+  # PROBAR EN LOCAL (Git Bash + Docker, desde la raíz del repo).
+  # Misma versión que la acción (v8.24.3). --redact oculta el valor.
+  #   git fetch origin
+  #   1) Igual que el PR (lo que llevarías a master):
+  #      MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/repo" \
+  #        zricethezav/gitleaks:v8.24.3 detect --source /repo --redact -v \
+  #        --log-opts="--no-merges --first-parent origin/master..HEAD"
+  #   2) Todo el historial (auditoría, p. ej. una vez al mes):
+  #      ... detect --source /repo --redact -v
+  #   3) Antes de commit (lo que está en "git add", aún sin commit):
+  #      ... protect --source /repo --staged --redact -v
+  #   .gitleaksignore se respeta solo si está en la raíz del repo.
+  #   Más detalle → comands_devops_deploy.md
+  #
+  # if: no corre en el push a master (ese código ya se revisó en el PR).
+  #   Se lee: "corre si NO es un push, o si la rama NO es master".
+  # ===========================================================
+  secrets:
+    name: 🔑 Gitleaks
+    if: github.event_name != 'push' || github.ref_name != 'master'
+    runs-on: ubuntu-latest
+    # pull-requests: write → permite a Gitleaks comentar en el PR la
+    # línea exacta donde encontró el secreto.
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+
+      # Descarga el código. fetch-depth: 0 → con TODO el historial
+      # (por defecto solo baja el último commit), porque Gitleaks
+      # revisa también los commits anteriores.
+      - name: 📥 Checkout (historial completo)
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      # Ejecuta el escaneo. Si encuentra secretos:
+      #   • el job falla (PR en rojo)
+      #   • muestra un resumen en la ejecución (archivo, línea, regla)
+      #   • sube un reporte SARIF como artefacto
+      # GITHUB_TOKEN → lo usa para comentar en el PR.
+      # GITLEAKS_LICENSE no hace falta: el repo es de cuenta personal.
+      - name: 🔑 Escanear secretos
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # ===========================================================
+  # JOB 1 — 🧹 ESLint
+  # -----------------------------------------------------------
+  # Revisa el JavaScript propio buscando errores: variables sin
+  # definir, código muerto, malas prácticas. Las reglas están en
+  # eslint.config.mjs (raíz del repo).
+  #
+  # continue-on-error: true → INFORMA pero NO bloquea, mientras
+  # quede deuda de lint antigua. Cuando pase limpio, ponlo en false
+  # para que un error de lint ponga el PR en rojo.
+  #
+  # if: no corre en el push a master (ese código ya se revisó en el PR).
+  # ===========================================================
+  lint:
+    name: 🧹 ESLint
+    if: github.event_name != 'push' || github.ref_name != 'master'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+
+      # Descarga el código del repositorio (solo el último commit)
+      - name: 📥 Checkout
+        uses: actions/checkout@v5
+
+      # Instala Node.js 22.
+      # cache: npm → guarda la caché de npm entre ejecuciones (usando
+      # package-lock.json como clave): la siguiente vez instala más rápido.
+      - name: ⬢ Setup Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+
+      # npm ci = instalación LIMPIA y EXACTA de package-lock.json
+      # (a diferencia de npm install, nunca cambia versiones).
+      # --no-audit / --no-fund → sin mensajes extra (más rápido).
+      - name: 📦 npm ci
+        run: npm ci --no-audit --no-fund
+
+      # Ejecuta ESLint solo sobre TU código JS.
+      #   --ignore-pattern → excluye librerías de terceros
+      #                      (vendor, Bootstrap, archivos .min.js)
+      #   --no-error-on-unmatched-pattern → no falla si alguna carpeta
+      #                      todavía no tiene archivos .js
+      #   "**/*.js" → todos los .js en cualquier subcarpeta
+      #               (entre comillas para que lo expanda ESLint y no bash)
+      - name: 🧹 Ejecutar ESLint
+        run: |
+          npx eslint --no-error-on-unmatched-pattern \
+            --ignore-pattern "**/vendor/**" \
+            --ignore-pattern "**/bootstrap-*/**" \
+            --ignore-pattern "**/*.min.js" \
+            "www/html/public_html/wp-content/plugins/solu-admin-utils/**/*.js" \
+            "www/html/public_html/wp-content/plugins/solu-currencies-exchange-rate/**/*.js" \
+            "www/html/public_html/wp-content/plugins/solu-generate-html/**/*.js" \
+            "www/html/public_html/wp-content/plugins/solu-product-log-history/**/*.js" \
+            "www/html/public_html/wp-content/themes/flatsome-child/**/*.js" \
+            "www/html/public_html/soluciones-tools/**/*.js"
+
+  # ===========================================================
+  # JOB 2 — 🧪 PHPUnit + coverage
+  # -----------------------------------------------------------
+  # Ejecuta los tests de solu-admin-utils (tests/Unit/*Test.php).
+  # Si un test falla → el job queda en rojo → el PR queda en rojo.
+  #
+  # Además genera coverage/clover.xml: un XML que dice qué líneas
+  # del código ejecutaron los tests. SonarCloud lo usa para calcular
+  # el % de cobertura.
+  #
+  # Recuerda: PHPUnit NO falla por falta de tests (si una clase no
+  # tiene tests, no hay nada que falle). Quien exige cobertura
+  # (≥ 80 % en código nuevo) es el Quality Gate de SonarCloud.
+  #
+  # Sin "if": corre siempre (en master, solo para alimentar a Sonar).
+  # ===========================================================
+  phpunit:
+    name: 🧪 PHPUnit
+    runs-on: ubuntu-latest
+    steps:
+
+      # Descarga el código del repositorio
+      - name: 📥 Checkout
+        uses: actions/checkout@v5
+
+      # Instala PHP 8.3 (la misma versión que producción) con:
+      #   tools: composer:v2 → gestor de dependencias de PHP
+      #   coverage: xdebug   → extensión que mide qué líneas se ejecutan
+      - name: 🐘 Setup PHP 8.3 + Xdebug
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          tools: composer:v2
+          coverage: xdebug
+
+      # Instala las dependencias del plugin (composer.json / .lock),
+      # incluidas las de desarrollo (phpunit).
+      # working-directory → ejecuta el comando dentro del plugin.
+      # vendor/ se crea SOLO aquí, en el runner: no está en git ni se
+      # despliega a producción.
+      #   --no-interaction → no hace preguntas
+      #   --prefer-dist    → descarga paquetes comprimidos (más rápido)
+      #   --no-progress    → log más limpio
+      - name: 📦 Composer install
+        working-directory: ${{ env.PLUGIN_DIR }}
+        run: composer install --no-interaction --prefer-dist --no-progress
+
+      # Ejecuta los tests:
+      #   XDEBUG_MODE=coverage  → activa la medición en Xdebug
+      #                           (solo para este comando)
+      #   --coverage-clover=... → guarda el reporte de cobertura
+      #   --testdox             → salida legible: "✔ Truncate corta y anade sufijo"
+      - name: 🧪 Tests + coverage
+        working-directory: ${{ env.PLUGIN_DIR }}
+        run: |
+          XDEBUG_MODE=coverage vendor/bin/phpunit \
+            --coverage-clover=coverage/clover.xml \
+            --testdox
+
+      # Guarda clover.xml como "artefacto" para el job de SonarCloud.
+      # Cada job corre en una máquina distinta, así que los archivos
+      # no se comparten solos: hay que subirlos y bajarlos.
+      # retention-days: 7 → GitHub lo borra a los 7 días.
+      - name: 📤 Guardar coverage
+        uses: actions/upload-artifact@v6
+        with:
+          name: coverage
+          path: ${{ env.PLUGIN_DIR }}/coverage/clover.xml
+          retention-days: 7
+
+  # ===========================================================
+  # JOB 3 — 📊 SonarCloud
+  # -----------------------------------------------------------
+  # Análisis estático (SAST): bugs, vulnerabilidades, code smells,
+  # duplicaciones y cobertura. La configuración (qué carpetas, qué
+  # excluir, dónde está el clover.xml) está en sonar-project.properties.
+  #
+  # needs: phpunit → solo corre si los tests PASARON (y así tiene
+  #                  el coverage disponible).
+  #
+  # if: solo donde el plan Free lo permite:
+  #   • pull_request → análisis del PR. Después, la app SonarQubeCloud
+  #                    publica en el PR el check "SonarCloud Code Analysis"
+  #                    con el Quality Gate. ESE es el que importa y el que
+  #                    exige el gate de deploy.yml.
+  #   • push a master → análisis de la rama principal (panel Overview).
+  #
+  # Ojo: este job en verde significa "el análisis se subió bien",
+  # NO "el código pasó el Quality Gate" (eso lo dice el check de la app).
+  # ===========================================================
+  sonarcloud:
+    name: 📊 SonarCloud
+    needs: phpunit
+    if: github.event_name == 'pull_request' || github.ref_name == 'master'
+    runs-on: ubuntu-latest
+    env:
+      SONAR_URL: https://sonarcloud.io
+    steps:
+
+      # Descarga el código con TODO el historial de git.
+      # fetch-depth: 0 es obligatorio: SonarCloud lo usa para saber
+      # qué código es nuevo ("new code") y quién lo escribió (blame).
+      - name: 📥 Checkout (historial completo)
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      # Baja el clover.xml que subió el job de PHPUnit y lo coloca en
+      # la ruta que indica sonar.php.coverage.reportPaths.
+      - name: 📥 Recuperar coverage
+        uses: actions/download-artifact@v7
+        with:
+          name: coverage
+          path: ${{ env.PLUGIN_DIR }}/coverage
+
+      # ── Diagnóstico previo ─────────────────────────────────
+      # No imprime el token. Comprueba 3 cosas y, si alguna falla, se
+      # detiene aquí con un mensaje claro en vez de un 403/400 genérico
+      # dentro del scanner (como el que tuvimos con el token caducado).
+      - name: 🔐 Verificar token y proyecto
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_CLOUD_TOKEN }}
+        run: |
+          # 1. ¿Existe el secret?   [ -n "$X" ] → "X no está vacío"
+          [ -n "$SONAR_TOKEN" ] || { echo "❌ Falta el secret SONAR_CLOUD_TOKEN"; exit 1; }
+
+          # 2. ¿El token es válido? La API responde {"valid":true} o false.
+          #    curl -u "TOKEN: " → autenticación con el token como usuario
+          #    grep -q → solo comprueba si aparece el texto (sin imprimirlo)
+          curl -s -u "$SONAR_TOKEN:" "$SONAR_URL/api/authentication/validate" | grep -q '"valid":true' \
+            || { echo "❌ Token caducado o revocado → regenerarlo y actualizar el secret"; exit 1; }
+          echo "✅ Token válido"
+
+          # 3. Leer sonar.projectKey del .properties:
+          #    grep -E '^[[:space:]]*sonar\.projectKey...' → la línea de la clave
+          #                                   (tolera espacios al inicio)
+          #    head -1   → solo la primera coincidencia
+          #    cut -d= -f2- → lo que va después del "="
+          #    tr -d ' \r\t' → quita espacios, tabuladores y \r de Windows
+          KEY=$(grep -E '^[[:space:]]*sonar\.projectKey[[:space:]]*=' sonar-project.properties | head -1 | cut -d= -f2- | tr -d ' \r\t')
+          [ -n "$KEY" ] || { echo "❌ sonar.projectKey vacío o comentado en sonar-project.properties"; exit 1; }
+          echo "projectKey = $KEY"
+
+          #    ¿El token tiene acceso a ese proyecto? Se pide el proyecto
+          #    a la API y se mira solo el código HTTP (200 = OK).
+          #    -o /dev/null → descarta la respuesta   -w → imprime el código
+          HTTP=$(curl -s -o /dev/null -w "%{http_code}" -u "$SONAR_TOKEN:" \
+            "$SONAR_URL/api/components/show?component=$KEY")
+          [ "$HTTP" = "200" ] || { echo "❌ HTTP $HTTP — sin acceso al proyecto $KEY"; exit 1; }
+          echo "✅ Acceso al proyecto OK"
+
+      # ── Análisis ───────────────────────────────────────────
+      # Ejecuta el scanner y sube los resultados a SonarCloud.
+      # Detecta solo si es un PR o la rama principal (por el evento).
+      #   SONAR_TOKEN    → autenticación con SonarCloud
+      #   GITHUB_TOKEN   → automático; para relacionar el análisis con el PR
+      #   SONAR_HOST_URL → servidor de SonarCloud
+      - name: 📊 SonarCloud Scan
+        uses: SonarSource/sonarqube-scan-action@v6
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_CLOUD_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SONAR_HOST_URL: ${{ env.SONAR_URL }}

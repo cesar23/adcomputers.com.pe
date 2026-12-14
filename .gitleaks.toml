@@ -1,0 +1,78 @@
+# =====================================================================
+# .gitleaks.toml — adcomputers.com.pe
+# Uso local:  gitleaks git -v     (historial)
+#             gitleaks dir -v .   (archivos actuales)
+# CI:         gitleaks/gitleaks-action@v2 lee este archivo solo.
+#
+# Regla general: se EXCLUYE solo código de terceros o generado.
+# Todo lo que escribes tú o contiene configuración SE REVISA.
+# =====================================================================
+
+[extend]
+useDefault = true   # usa las ~150 reglas oficiales (AWS, tokens, claves privadas, passwords...)
+
+[allowlist]
+description = "Terceros y archivos generados"
+paths = [
+    # --- 1. Core de WordPress ------------------------------------------
+    # Código oficial de WP. Tiene ejemplos y hashes que dan falsos positivos.
+    '''www/html/public_html/wp-admin/''',
+    '''www/html/public_html/wp-includes/''',
+
+    # --- 1.2. Api interna ------------------------------------------
+    # Código oficial de WP. Tiene ejemplos y hashes que dan falsos positivos.
+    '''www/html/public_html/api_rest_sync/Logs''',
+
+    # --- 2. Tema padre y plugins de terceros ----------------------------
+    # flatsome es comercial. Los plugins que NO empiezan por "solu-"
+    # (WooCommerce, Yoast, etc.) no son tuyos.
+    '''www/html/public_html/wp-content/themes/twentytwentyfive/''',
+    '''www/html/public_html/wp-content/themes/ipsum/''',
+    '''www/html/public_html/wp-content/themes/flatsome/''',
+    '''www/html/public_html/wp-content/themes/flatsome-child/classSoluciones''',
+    # Tus plugins solu-* SÍ se revisan (el patrón excluye todo lo que no empieza por "solu-").
+    '''www/html/public_html/wp-content/plugins/([^s/]|s[^o/]|so[^l/]|sol[^u/]|solu[^-/])[^/]*/''',
+
+
+
+
+
+    # --- 3. Contenido generado por WordPress ----------------------------
+    # Imágenes subidas, caché, traducciones y actualizaciones temporales.
+    '''www/html/public_html/wp-content/(uploads|cache|upgrade|languages)/''',
+
+    # --- 4. Dependencias instaladas -------------------------------------
+    # Las instalan composer/npm. Si una tiene un secreto, no es tuyo.
+    '''(^|/)(vendor|node_modules)/''',
+
+    # --- 5. Reportes y recursos generados -------------------------------
+    '''(^|/)coverage/''',            # coverage de PHPUnit
+    '''dependency-check-report/''',  # reporte de OWASP Dependency-Check
+    '''www/html/my_resource/''',     # recursos/descargas, no es código
+
+    # --- 6. Archivos minificados y lockfiles ----------------------------
+    # Contienen cadenas largas aleatorias (hashes) que parecen tokens.
+    '''\.min\.(js|css)$''',
+    '''(composer|package)-lock\.json$''',
+    '''composer\.lock$''',
+
+    # --- 7. Certificados de DESARROLLO (autofirmados) -------------------
+    # Solo si confirmas que no se usan en producción.
+    '''\.docker/litespeed/conf/cert/default\.key$''',
+    '''scripts_util_wp/generar_ssl_vhost_host/.*\.key$''',
+
+    # --- 8. Ficheros Adicionales -------------------
+    '''www/html/public_html/wp-cli.phar''',
+
+    #-----9. ci CD
+    '''.github/workflows-ant/''',
+
+    #----- folders excluidos
+    '''docs_devops/''',
+    '''project_structure_docs/''',
+
+
+
+    # Para excluir algo más: añade aquí una línea '''ruta/'''
+
+]
