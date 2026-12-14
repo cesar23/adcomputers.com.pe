@@ -5,9 +5,9 @@ const VERSION_FRONTEND = '2.9.4';
 // Solo ejecutar si estamos en el backend (wp-admin)
 console.log('✅ front-end.js: Ejecutando en área de administración');
 // Desestructuración de la URL actual
-const {
-    host, hostname, href, origin, pathname, port, protocol, search
-} = window.location;
+/* global getCurrentDayName */ // definida en gestor/utils.js (se carga dinámicamente)
+const { pathname, search } = window.location;
+const siteOrigin = window.location.origin; // no se llama "origin" para no chocar con el global window.origin
 
 // Definición de la ruta actual (corregido: sin barra extra)
 const ruta = `${pathname}${search}`; // Ejemplo: /wp-admin/edit.php?post_type=blocks
@@ -60,6 +60,12 @@ const loadExternalScript = (url) => {
     });
 };
 /**
+ * Títulos de bloques (UX Blocks) visibles para el usuario gestor.
+ * Misma lista que en back-end-gestor.js (ambos scripts nunca se cargan en la misma página).
+ */
+const titlesEnables = ["slider_1"];
+
+/**
  * Listado de URLs permitidas
  * Las URLs que no estén en este listado serán bloqueadas
  */
@@ -92,22 +98,6 @@ const searchPage = (arrayList, rutaPath) => {
     return arrayList.some(e => e.indexOf(rutaPath) !== -1);
 };
 
-/**
- * Reemplaza texto en el contenido HTML.
- * @param {string} textSearch - Texto a buscar
- * @param {string} textReplace - Texto de reemplazo
- */
-const replaceTextContentHtml = (textSearch, textReplace) => {
-    let allElements = document.body.querySelectorAll("*");
-    for (const element of allElements) {
-        let tagNameElement = element.tagName.toLowerCase();
-        if (['script', 'style'].includes(tagNameElement)) continue;
-
-        if (element.textContent.includes(textSearch) && element.childNodes.length === 1) {
-            element.innerText = element.innerText.replace(textSearch, textReplace);
-        }
-    }
-};
 
 
 
@@ -132,7 +122,7 @@ const renderYapeHtml = () => {
             </p>
 
             <div>
-                <img src="${origin}/wp-content/uploads/2025/08/ad_computer_yape.png" alt="QR Yape" style="width:100%; max-width:280px; border-radius:12px; margin-bottom:10px;">
+                <img src="${siteOrigin}/wp-content/uploads/2025/08/ad_computer_yape.png" alt="QR Yape" style="width:100%; max-width:280px; border-radius:12px; margin-bottom:10px;">
                 <div style="font-weight:bold; margin-bottom:25px; font-size:1rem;">AD COMPUTERS</div>
             </div>
         </div>
@@ -230,15 +220,6 @@ const hideElement = (element) => {
     }
 };
 
-/**
- * Muestra un elemento del DOM.
- * @param {HTMLElement} element - Elemento a mostrar
- */
-const showElement = (element) => {
-    if (element) {
-        element.style.display = "block";
-    }
-};
 
 
 
@@ -277,7 +258,7 @@ document.addEventListener("DOMContentLoaded", async function () {
     try {
         // Cargar un script externo antes de continuar 
         try {
-            await loadExternalScript(`${origin}/soluciones-tools/js/gestor/utils.js`);
+            await loadExternalScript(`${siteOrigin}/soluciones-tools/js/gestor/utils.js`);
             if (typeof getCurrentDayName === 'function') {
                 const dia = getCurrentDayName();
                 console.log(`📅 Día actual: ${dia}`);

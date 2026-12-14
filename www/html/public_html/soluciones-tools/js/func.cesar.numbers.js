@@ -2,6 +2,8 @@
 version : 1.1
 creado : cesar auris
 */
+/* exported convertInt, humanizeNumber, removeNullString, number_format_js, parseFloatDecimal */
+// Librería global: estas funciones se usan desde otros scripts / HTML.
 
 function isInt(value) {
   return (
@@ -18,7 +20,7 @@ function convertInt(value) {
 function humanizeNumber(n) {
   n = n.toString();
   while (true) {
-    var n2 = n.replace(/(\d)(\d{3})($|,|\.)/g, "$1,$2$3");
+    let n2 = n.replace(/(\d)(\d{3})($|,|\.)/g, "$1,$2$3");
     if (n == n2) break;
     n = n2;
   }
@@ -32,8 +34,7 @@ function removeNullString(value) {
 //---convierte numero en formato con decimales forzados (5=5.00)
 function number_format_js(number, decimals, dec_point, thousands_point) {
   //---------- start  mi filtro cesar
-  if (typeof number === "number") {
-  } else if (typeof number === "string") {
+  if (typeof number === "string") {
     // si es un string con coma  le quitamos
     number = number.replace(",", "");
   } else if (typeof number === "object") {
@@ -46,7 +47,7 @@ function number_format_js(number, decimals, dec_point, thousands_point) {
   }
 
   if (!decimals) {
-    var len = number.toString().split(".").length;
+    let len = number.toString().split(".").length;
     decimals = len > 1 ? len : 0;
   }
 
@@ -60,14 +61,12 @@ function number_format_js(number, decimals, dec_point, thousands_point) {
 
   number = parseFloat(number).toFixed(decimals);
   number = number.replace(".", dec_point);
-  var splitNum = number.split(dec_point);
+  let splitNum = number.split(dec_point);
   splitNum[0] = splitNum[0].replace(/\B(?=(\d{3})+(?!\d))/g, thousands_point);
   number = splitNum.join(dec_point);
   return number;
 }
 
 function parseFloatDecimal(numero, decimales) {
-  soles_add_porcentaje = parseFloat(numero).toFixed(decimales);
-  soles_add_porcentaje = parseFloat(soles_add_porcentaje);
-  return soles_add_porcentaje;
+  return parseFloat(parseFloat(numero).toFixed(decimales));
 }

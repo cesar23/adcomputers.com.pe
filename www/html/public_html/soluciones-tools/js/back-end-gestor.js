@@ -2,9 +2,9 @@
 const VERSION_BACKEND_GESTOR = '2.9.4';
 
 // Desestructuración de la URL actual
-const {
-    host, hostname, href, origin, pathname, port, protocol, search
-} = window.location;
+/* global getCurrentDayName */ // definida en gestor/utils.js (se carga dinámicamente)
+const { pathname, search } = window.location;
+const siteOrigin = window.location.origin; // no se llama "origin" para no chocar con el global window.origin
 
 // Definición de la ruta actual
 const ruta = `${pathname}/${search}`; // Ejemplo: /wp-admin/edit.php/?post_type=blocks
@@ -412,20 +412,6 @@ const dashboardWidgetHideElement = async (paneles_activos, containerElement) => 
     }
 };
 
-const hideSubMenu = async (elemento, array_names = []) => {
-    // Seleccionamos todos los elementos 'li' dentro del 'wp-submenu'
-    const submenuItems = elemento.querySelectorAll('.wp-submenu li');
-
-    submenuItems.forEach(item => {
-        // Verificamos si el texto del 'li' contiene alguna de las palabras en el array_names
-        const shouldHide = array_names.some(name => item.textContent.includes(name));
-
-        // Si no contiene ninguna de las palabras, lo ocultamos
-        if (shouldHide) {
-            item.style.display = 'none';
-        }
-    });
-};
 
 
 /**
@@ -631,7 +617,7 @@ document.addEventListener("DOMContentLoaded", async function () {
     await sleep(1)
 
     // Cargar un script externo antes de continuar con el resto del código
-    await loadExternalScript(`${origin}/soluciones-tools/js/gestor/utils.js`);
+    await loadExternalScript(`${siteOrigin}/soluciones-tools/js/gestor/utils.js`);
     let dia=getCurrentDayName()
     console.log(`getCurrentDayName:${dia}`)
 

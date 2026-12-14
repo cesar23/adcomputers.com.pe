@@ -3,14 +3,16 @@
   "version": "1.0.0",
   "main": "eslint.config.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "lint": "node node_modules/eslint/bin/eslint.js --no-error-on-unmatched-pattern www/html/public_html/wp-content/plugins/solu-*/ www/html/public_html/wp-content/themes/flatsome-child www/html/public_html/soluciones-tools",
+    "lint:fix": "npm run lint -- --fix"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "description": "",
   "devDependencies": {
-    "@eslint/js": "^9.39.4",
-    "eslint": "^9.39.4"
+    "@eslint/js": "^9.39.5",
+    "eslint": "^9.39.5",
+    "globals": "^17.15.0"
   }
 }

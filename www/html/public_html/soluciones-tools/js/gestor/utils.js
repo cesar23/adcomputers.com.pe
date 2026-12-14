@@ -1,4 +1,6 @@
 // utils.js
+/* exported getCurrentDate, parseDate, daysDifference, addDays, getCurrentMonthName, getCurrentDayName */
+// Funciones globales: se cargan dinámicamente desde front-end.js y back-end-gestor.js.
 
 /**
  * Obtiene la fecha actual en formato YYYY-MM-DD

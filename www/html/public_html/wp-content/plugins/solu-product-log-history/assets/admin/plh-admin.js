@@ -12,18 +12,18 @@
 
 	document.addEventListener( 'click', function ( e ) {
 		// 1. Mostrar / ocultar detalle.
-		var toggle = e.target.closest( '.plh-toggle' );
+		let toggle = e.target.closest( '.plh-toggle' );
 		if ( toggle ) {
 			e.preventDefault();
-			var detail = document.getElementById( toggle.getAttribute( 'aria-controls' ) );
+			let detail = document.getElementById( toggle.getAttribute( 'aria-controls' ) );
 			if ( ! detail ) {
 				return;
 			}
-			var open = toggle.getAttribute( 'aria-expanded' ) === 'true';
+			let open = toggle.getAttribute( 'aria-expanded' ) === 'true';
 			toggle.setAttribute( 'aria-expanded', open ? 'false' : 'true' );
 			toggle.textContent = open ? 'Ver detalle' : 'Ocultar detalle';
 			detail.hidden = open;
-			var row = toggle.closest( 'tr' );
+			let row = toggle.closest( 'tr' );
 			if ( row ) {
 				row.classList.toggle( 'plh-open', ! open );
 			}
@@ -31,7 +31,7 @@
 		}
 
 		// 2. Confirmaciones.
-		var confirmBtn = e.target.closest( '[data-plh-confirm]' );
+		let confirmBtn = e.target.closest( '[data-plh-confirm]' );
 		if ( confirmBtn && ! window.confirm( confirmBtn.getAttribute( 'data-plh-confirm' ) ) ) {
 			e.preventDefault();
 		}
@@ -39,12 +39,12 @@
 
 	// 3. Modo de borrado.
 	function syncModes() {
-		var checked = document.querySelector( '.plh-mode input[name="mode"]:checked' );
+		let checked = document.querySelector( '.plh-mode input[name="mode"]:checked' );
 		if ( ! checked ) {
 			return;
 		}
 		document.querySelectorAll( '.plh-mode-fields' ).forEach( function ( box ) {
-			var active = box.getAttribute( 'data-plh-mode' ) === checked.value;
+			let active = box.getAttribute( 'data-plh-mode' ) === checked.value;
 			box.classList.toggle( 'plh-inactive', ! active );
 			box.querySelectorAll( 'select' ).forEach( function ( sel ) {
 				sel.disabled = ! active;
