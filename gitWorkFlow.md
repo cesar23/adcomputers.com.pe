@@ -157,8 +157,15 @@ Solo cuando staging está probado y estable:
 ```bash
 git checkout master                               # te cambias a master
 git pull origin master                            # bajas lo último (ya incluye el PR staging → master)
+# ================================
+# Opcional : si queremo sun tag
 git tag -a v2026.12.14 -m "Release 2026-12-14"    # creas una etiqueta con nombre y mensaje en el commit actual
 git push origin v2026.12.14                       # subes la etiqueta a GitHub (los tags no suben con un push normal)
+# ================================
+# Opcion Habitual
+git merge staging --no-edit
+git push origin master
+
 ```
 
 El tag es como una "foto" de lo que hay en producción ese día. Si algo falla, puedes volver a esa versión exacta.
