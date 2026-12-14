@@ -139,10 +139,10 @@ Desde GitHub (recomendado):
 Equivalente por terminal (solo si no usas PR):
 
 ```bash
-git checkout staging
-git pull origin staging
-git merge dev --no-edit
-git push origin staging
+git checkout staging         # te cambias a la rama staging
+git pull origin staging      # bajas lo último de GitHub para no trabajar con una copia vieja
+git merge dev --no-edit      # traes a staging todos los cambios de dev (--no-edit: sin abrir el editor del mensaje)
+git push origin staging      # subes staging a GitHub (aquí se despliega pre-producción)
 ```
 
 ### Paso 2 — `staging` → `master` (producción)
@@ -155,11 +155,22 @@ Solo cuando staging está probado y estable:
 4. (Opcional) Etiquetar la versión:
 
 ```bash
-git checkout master
-git pull origin master
-git tag -a v2026.12.14 -m "Release 2026-12-14"
-git push origin v2026.12.14
+git checkout master                               # te cambias a master
+git pull origin master                            # bajas lo último (ya incluye el PR staging → master)
+git tag -a v2026.12.14 -m "Release 2026-12-14"    # creas una etiqueta con nombre y mensaje en el commit actual
+git push origin v2026.12.14                       # subes la etiqueta a GitHub (los tags no suben con un push normal)
 ```
+
+El tag es como una "foto" de lo que hay en producción ese día. Si algo falla, puedes volver a esa versión exacta.
+
+> ⚠️ Si **no** usas PR en GitHub, antes del tag tienes que fusionar `staging` en `master` a mano:
+>
+> ```bash
+> git checkout master
+> git pull origin master
+> git merge staging --no-edit    # traes a master lo probado en staging
+> git push origin master         # subes producción a GitHub
+> ```
 
 > ⚠️ Nunca abras un PR `dev` → `master` directamente: siempre pasa por `staging`.
 
@@ -168,11 +179,13 @@ git push origin v2026.12.14
 Tras cada promoción, `dev` ya contiene todo, pero si `staging` recibió algún fix propio:
 
 ```bash
-git checkout dev
-git pull origin dev
-git merge origin/staging --no-edit
-git push origin dev
+git checkout dev                   # vuelves a tu rama de trabajo
+git pull origin dev                # bajas lo último de dev
+git merge origin/staging --no-edit # traes lo que tenga staging que dev no tenga (por ejemplo un hotfix)
+git push origin dev                # subes dev actualizado
 ```
+
+Así las tres ramas quedan alineadas y el siguiente ciclo empieza sin diferencias.
 
 ---
 
@@ -307,6 +320,68 @@ git push origin dev
 git branch -d hotfix/descripcion-breve
 git push origin --delete hotfix/descripcion-breve
 ```
+
+---
+
+## 🏷️ Volver a una versión etiquetada (usar un tag para reparar)
+
+Un tag (por ejemplo `v2026.12.14`) apunta **siempre** al mismo commit, aunque `master` siga avanzando.
+Sirve para comparar, recuperar ficheros o volver atrás. De lo más suave a lo más fuerte:
+
+### 1. Ver qué cambió desde el tag (encontrar el error)
+
+```bash
+git fetch origin --tags                       # bajas los tags de GitHub
+git tag -l                                    # lista de tags disponibles
+git log --oneline v2026.12.14..master         # commits nuevos desde el tag
+git diff v2026.12.14 master --stat            # ficheros que cambiaron
+git diff v2026.12.14 master -- <ruta>         # cambios de un fichero concreto
+```
+
+### 2. Recuperar solo un fichero o carpeta como estaba en el tag (lo más habitual)
+
+```bash
+git checkout master
+git pull origin master
+git checkout -b hotfix/restaurar-x            # rama de hotfix desde master
+git restore --source=v2026.12.14 -- www/html/public_html/wp-content/plugins/solu-currencies-exchange-rate/
+git commit -m "hotfix: restaurar solu-currencies a v2026.12.14"
+git push -u origin hotfix/restaurar-x
+# PR hotfix → master, y después merge a staging y dev (ver "Hotfix urgente en producción")
+```
+
+### 3. Deshacer todo lo que entró después del tag (sin borrar historial)
+
+```bash
+git checkout master
+git pull origin master
+git checkout -b hotfix/volver-a-v2026.12.14
+git revert --no-commit v2026.12.14..HEAD      # genera cambios que anulan cada commit posterior al tag
+git commit -m "hotfix: volver a v2026.12.14"
+git push -u origin hotfix/volver-a-v2026.12.14
+# PR → master, y después merge a staging y dev
+```
+
+Si entre medias hubo merges y `git revert` da error, cancela con `git revert --abort` y usa en su lugar:
+
+```bash
+git restore --source=v2026.12.14 --staged --worktree -- .   # deja todo el código igual que en el tag
+git commit -m "hotfix: volver a v2026.12.14"
+```
+
+### 4. Emergencia: desplegar el tag directamente en el servidor
+
+```bash
+git fetch --tags
+git checkout v2026.12.14      # el servidor queda en esa versión exacta ("detached HEAD")
+```
+
+Es un parche **temporal** mientras arreglas `master` con la opción 2 o 3. Luego vuelve con `git checkout master && git pull origin master`.
+
+> ❌ **No** hagas `git reset --hard v2026.12.14` + `git push --force` en `master`: reescribe la historia de producción.
+
+> 🗄️ **El tag solo guarda código.** La base de datos (productos, pedidos, opciones de WordPress) no vuelve atrás.
+> Haz un backup de MariaDB cada vez que crees un tag (`scripts_util_wp/backup_db_container.sh`) y guárdalo con el mismo nombre, por ejemplo `backup_v2026.12.14.sql.gz`.
 
 ---
 
