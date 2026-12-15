@@ -71,16 +71,16 @@
 name: CI
 
 # ── Disparadores ────────────────────────────────────────────
-#   push         → al subir commits a dev o a master
-#   pull_request → al abrir un PR hacia master (o dev) o al actualizarlo
+#   push         → al subir commits a dev, staging o master
+#   pull_request → al abrir un PR hacia dev, staging o master, o al actualizarlo
 #                  (cada push a dev con el PR abierto lo re-ejecuta)
 #   workflow_dispatch → botón "Run workflow" en la pestaña Actions
 on:
   push:
-    branches: [ dev, master ]
+    branches: [ dev, staging, master ]
   pull_request:
-    # dev también, para poder probar ramas de trabajo con un PR → dev
-    branches: [ master, dev ]
+    # dev → PR de ramas de trabajo; staging y master → PR de despliegue
+    branches: [ dev, staging, master ]
   workflow_dispatch:
 
 # ── Concurrencia ────────────────────────────────────────────
