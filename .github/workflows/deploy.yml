@@ -1,15 +1,22 @@
 # .github/workflows/deploy.yml
 # =============================================================
-# 🚀 CD — Despliegue a producción (VPS navdyelstore.it)
+# 🚀 CD — Despliegue a staging / producción (adcomputers.com.pe)
 # =============================================================
 #
 # ¿PARA QUÉ SIRVE?
-#   Copia tus plugins y tu tema al servidor de producción cada vez
-#   que algo entra en la rama master.
+#   Copia tus plugins y tu tema al servidor cada vez que algo entra
+#   en una rama desplegable. La rama decide el entorno de GitHub
+#   (Settings → Environments) y de él salen servidor, ruta y URL:
+#
+#     Rama     │ Environment │ Sitio
+#     ─────────┼─────────────┼──────────────────────────────────────
+#     staging  │ staging     │ https://staging.adcomputers.com.pe/
+#     master   │ production  │ https://adcomputers.com.pe/  (aún apagado)
 #
 # ¿CUÁNDO CORRE?
-#   • push a master  → ocurre al pulsar "Merge" en un PR dev → master
-#   • manual         → Actions → 🚀 Deploy WordPress a VPS → Run workflow
+#   • push a staging → al pulsar "Merge" en un PR dev → staging
+#   • manual         → Actions → 🚀 Deploy WordPress → Run workflow
+#                      (elige la rama: staging o master)
 #
 # ¿QUÉ HACE? (2 jobs, uno detrás del otro)
 #
@@ -33,17 +40,23 @@
 #
 # EL GATE: el "freno" que GitHub Free no da en repos privados
 #   • merge de un PR con checks en rojo → deploy CANCELADO
-#   • push directo a master (sin PR)    → deploy CANCELADO
+#   • push directo a la rama (sin PR)   → deploy CANCELADO
 #   • lanzamiento manual (Run workflow) → se salta el gate
 #     (decisión consciente, p. ej. para una emergencia)
 #
-# SECRETS NECESARIOS (Settings → Secrets and variables → Actions)
-#   VPS_SSH_KEY → clave PRIVADA SSH (contenido completo del archivo)
-#   VPS_HOST    → IP o dominio del VPS
-#   VPS_USER    → usuario SSH (navdy7374, dueño del dominio)
+# CONFIGURACIÓN POR ENTORNO (Settings → Environments → staging / production)
+#   Secrets:
+#     VPS_SSH_KEY → clave PRIVADA SSH (contenido completo del archivo,
+#                   desde -----BEGIN... hasta ...END-----)
+#     VPS_HOST    → host SSH (p. ej. ssh-adcomputer.alwaysdata.net)
+#     VPS_USER    → usuario SSH
+#   Variables:
+#     SITE_URL    → URL del sitio (smoke test)
+#     WP_ROOT     → raíz de WordPress EN EL SERVIDOR
+#   ⚠ WP_ROOT de staging y de production NO pueden ser la misma carpeta.
 #
 # SI ALGO SALE MAL EN PRODUCCIÓN
-#   ssh al VPS → ~/scripts/rollback.sh last   (restaura el backup del paso 4)
+#   ssh al servidor → los backups están en ~/backups/<entorno>/AAAAMMDD_HHMMSS
 #
 # -------------------------------------------------------------
 # GLOSARIO RÁPIDO
@@ -61,20 +74,21 @@
 #              cual como script al servidor por SSH.
 # =============================================================
 
-name: 🚀 Deploy WordPress a VPS
+name: 🚀 Deploy WordPress
 
 on:
   push:
-    branches: [ otro ]
-#    branches: [ master ]
+    # De momento solo staging. Producción se activa añadiendo master:
+    #   branches: [ staging, master ]
+    branches: [ staging ]
   workflow_dispatch:
 
 # ── Concurrencia ────────────────────────────────────────────
-# Todos los deploys comparten el grupo "deploy-production".
+# Un grupo por rama: "deploy-staging", "deploy-master".
 # cancel-in-progress: false → si llega un deploy nuevo mientras otro
 # corre, el nuevo ESPERA. Nunca se corta una copia a medias.
 concurrency:
-  group: deploy-production
+  group: deploy-${{ github.ref_name }}
   cancel-in-progress: false
 
 # ── Permisos del token automático (GITHUB_TOKEN) ────────────
@@ -89,18 +103,16 @@ permissions:
   actions: read
   checks: read
 
-# ── Configuración única: la usan todos los pasos ────────────
-#   SITE_URL    → URL que se comprueba al final (smoke test)
+# ── Configuración común a staging y producción ──────────────
+#   (SITE_URL y WP_ROOT cambian por entorno: van en el job deploy,
+#    leídos de las variables del Environment)
 #   LOCAL_BASE  → raíz de WordPress DENTRO del repositorio
-#   WP_ROOT     → raíz de WordPress EN EL SERVIDOR
 #   DEPLOY_DIRS → los ÚNICOS directorios que se despliegan.
 #                 Para añadir/quitar uno, cámbialo SOLO aquí.
 #                 ">-" une las líneas en una sola separada por
 #                 espacios: "wp-content/themes/flatsome-child wp-content/..."
 env:
-  SITE_URL: https://navdyelstore.it/
   LOCAL_BASE: www/html/public_html
-  WP_ROOT: /home/navdyelstore.it/public_html
   DEPLOY_DIRS: >-
     wp-content/themes/flatsome-child
     wp-content/plugins/solu-admin-utils
@@ -122,7 +134,7 @@ jobs:
     steps:
 
       # ── 🚦 Gate: ¿el PR pasó todos sus checks? ─────────────
-      # if: solo en push a master. En lanzamiento manual se salta.
+      # if: solo en push (staging/master). En lanzamiento manual se salta.
       #
       # Idea general:
       #   Cuando mergeas un PR, GitHub crea en master un "merge commit"
@@ -141,10 +153,15 @@ jobs:
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}       # token para gh api
-          REPO: ${{ github.repository }}              # "cesar23/navdyelstore.it"
-          SHA: ${{ github.sha }}                      # merge commit en master
-          REQUIRED_WORKFLOWS: "CI|OWASP Dependency-Check"   # separados por |
-          SONAR_CHECK: "SonarCloud Code Analysis"     # nombre del check de la app
+          REPO: ${{ github.repository }}              # "cesar23/adcomputers.com.pe"
+          SHA: ${{ github.sha }}                      # merge commit en la rama
+          BRANCH: ${{ github.ref_name }}              # staging o master
+          # Workflows que deben estar en verde en el PR (separados por |).
+          # Cuando se active security.yml: "CI|OWASP Dependency-Check"
+          REQUIRED_WORKFLOWS: "CI"
+          # Check de la app SonarQubeCloud. Solo se exige si la variable
+          # de repo SONAR_ENABLED=true (vacío = no se comprueba).
+          SONAR_CHECK: ${{ vars.SONAR_ENABLED == 'true' && 'SonarCloud Code Analysis' || '' }}
         run: |
           # ─────────────────────────────────────────────────────
           # 1. ¿Qué PR generó este commit?
@@ -153,14 +170,14 @@ jobs:
           #   → lista de PRs relacionados con ese commit.
           # jq:
           #   select(.merged_at != null ...) → solo PRs YA mergeados...
-          #   ... and .base.ref == "master")  → ...hacia master
+          #   ... and .base.ref == $BRANCH)  → ...hacia ESTA rama
           #   first // empty                  → el primero, o nada si no hay
           PR=$(gh api "repos/$REPO/commits/$SHA/pulls" \
-                 --jq '[.[] | select(.merged_at != null and .base.ref == "master")] | first // empty')
+                 --jq "[.[] | select(.merged_at != null and .base.ref == \"$BRANCH\")] | first // empty")
 
           # Si no hay PR → alguien hizo push directo a master → bloquear
           if [ -z "$PR" ]; then
-            echo "❌ Este commit llegó a master SIN Pull Request (push directo)."
+            echo "❌ Este commit llegó a $BRANCH SIN Pull Request (push directo)."
             echo "   Flujo correcto: dev → PR → checks en verde → Merge."
             echo "   Emergencia: Actions → Deploy → Run workflow (salta el gate)."
             exit 1
@@ -217,11 +234,12 @@ jobs:
               fi
             done
 
-            # ── b) Quality Gate de SonarCloud ──────────────────
+            # ── b) Quality Gate de SonarCloud (si está activado) ──
             # No es un workflow nuestro: es un "check" que publica la
             # app SonarQubeCloud. Se lee con otra API:
             #   GET /repos/{repo}/commits/{sha}/check-runs
             # jq: busca el check por nombre y devuelve "status|conclusion"
+            if [ -n "$SONAR_CHECK" ]; then
             SQ=$(gh api "repos/$REPO/commits/$HEAD_SHA/check-runs?per_page=100" \
               --jq "[.check_runs[] | select(.name == \"$SONAR_CHECK\")] | first // empty | \"\(.status)|\(.conclusion)\"")
 
@@ -231,6 +249,7 @@ jobs:
             elif [ "${SQ%%|*}" != "completed" ];  then echo "  ⏳ $SONAR_CHECK: ${SQ%%|*}"; PENDING=1
             elif [ "${SQ##*|}" = "success" ];     then echo "  ✅ $SONAR_CHECK"
             else                                       echo "  ❌ $SONAR_CHECK: ${SQ##*|}"; FAILED=1
+            fi
             fi
 
             # ── c) Decidir ─────────────────────────────────────
@@ -298,10 +317,40 @@ jobs:
   # a hacer checkout.
   # ===========================================================
   deploy:
-    name: 🚀 Deploy a navdyelstore.it
+    name: 🚀 Deploy a ${{ github.ref_name == 'master' && 'production' || 'staging' }}
     needs: check
     runs-on: ubuntu-latest
+    # environment → de aquí salen los secrets (VPS_*) y las variables
+    # (SITE_URL, WP_ROOT) de ESE entorno. Además GitHub aplica sus
+    # reglas: solo la rama permitida puede desplegar, y en production
+    # espera la aprobación de los "Required reviewers".
+    # url → aparece como enlace en el resumen del run.
+    environment:
+      name: ${{ github.ref_name == 'master' && 'production' || 'staging' }}
+      url: ${{ vars.SITE_URL }}
+    env:
+      ENV_NAME: ${{ github.ref_name == 'master' && 'production' || 'staging' }}
+      SITE_URL: ${{ vars.SITE_URL }}
+      WP_ROOT: ${{ vars.WP_ROOT }}
     steps:
+
+      # ── 0. ¿Está configurado el entorno? ───────────────────
+      # Falla con un mensaje claro si falta alguna variable o secret,
+      # antes de intentar conectar con el servidor.
+      - name: 🧾 Verificar configuración del entorno
+        env:
+          HAS_KEY: ${{ secrets.VPS_SSH_KEY != '' }}
+          HAS_HOST: ${{ secrets.VPS_HOST != '' }}
+          HAS_USER: ${{ secrets.VPS_USER != '' }}
+        run: |
+          ERR=0
+          echo "🌍 Entorno: $ENV_NAME"
+          [ -n "$SITE_URL" ]        && echo "  ✅ SITE_URL = $SITE_URL" || { echo "  ❌ Falta la variable SITE_URL"; ERR=1; }
+          [ -n "$WP_ROOT" ]         && echo "  ✅ WP_ROOT  = $WP_ROOT"  || { echo "  ❌ Falta la variable WP_ROOT"; ERR=1; }
+          [ "$HAS_HOST" = "true" ]  && echo "  ✅ VPS_HOST" || { echo "  ❌ Falta el secret VPS_HOST"; ERR=1; }
+          [ "$HAS_USER" = "true" ]  && echo "  ✅ VPS_USER" || { echo "  ❌ Falta el secret VPS_USER"; ERR=1; }
+          [ "$HAS_KEY" = "true" ]   && echo "  ✅ VPS_SSH_KEY" || { echo "  ❌ Falta el secret VPS_SSH_KEY"; ERR=1; }
+          exit $ERR
 
       # ── 1. Descargar el código ─────────────────────────────
       # Trae al runner la versión de master que se va a desplegar.
@@ -326,6 +375,14 @@ jobs:
           install -m 700 -d ~/.ssh
           echo "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
+          # ¿Es una clave PRIVADA? Un error típico es pegar la pública
+          # (la que empieza por "ssh-ed25519 AAAA..."). ssh-keygen -y
+          # solo funciona con una privada.
+          ssh-keygen -y -f ~/.ssh/deploy_key > /dev/null 2>&1 || {
+            echo "❌ VPS_SSH_KEY no es una clave privada válida."
+            echo "   Debe empezar por -----BEGIN OPENSSH PRIVATE KEY-----"
+            exit 1
+          }
           cat > ~/.ssh/config <<EOF
           Host vps
             HostName ${{ secrets.VPS_HOST }}
@@ -406,7 +463,8 @@ jobs:
 
       # ── 4. Backup de lo que hay ahora en producción ───────
       # Se ejecuta EN EL SERVIDOR.
-      # • Copia cada directorio a ~/backups/AAAAMMDD_HHMMSS/
+      # • Copia cada directorio a ~/backups/<entorno>/AAAAMMDD_HHMMSS/
+      #   (una carpeta por entorno: staging y production no se pisan)
       #   ANTES de sobrescribirlo con la versión nueva.
       # • Guarda backup_info.txt (fecha, usuario, nº de directorios),
       #   que es lo que muestra "rollback.sh list".
@@ -415,9 +473,9 @@ jobs:
       # versión anterior en segundos si el deploy rompe algo.
       - name: 💾 Backup pre-deploy
         run: |
-          ssh vps "WP_ROOT='$WP_ROOT' DEPLOY_DIRS='$DEPLOY_DIRS' bash -s" <<'ENDSSH'
+          ssh vps "WP_ROOT='$WP_ROOT' DEPLOY_DIRS='$DEPLOY_DIRS' ENV_NAME='$ENV_NAME' bash -s" <<'ENDSSH'
             read -ra DIRS <<< "$DEPLOY_DIRS"
-            BACKUP_BASE="$HOME/backups"
+            BACKUP_BASE="$HOME/backups/$ENV_NAME"
             # date +%Y%m%d_%H%M%S → p. ej. 20261125_205200
             BACKUP_DIR="$BACKUP_BASE/$(date +%Y%m%d_%H%M%S)"
             mkdir -p "$BACKUP_DIR"
@@ -430,7 +488,7 @@ jobs:
                 cp -r "$WP_ROOT/$DIR" "$BACKUP_DIR/$(basename "$DIR")"
                 echo "  ✅ $(basename "$DIR") — $(du -sh "$BACKUP_DIR/$(basename "$DIR")" | cut -f1)"
               else
-                echo "  ⚠️  $(basename "$DIR") no existe en producción (se omite)"
+                echo "  ⚠️  $(basename "$DIR") no existe en el servidor (se omite)"
               fi
             done
 
@@ -584,7 +642,7 @@ jobs:
           echo "HTTP $CODE ← $SITE_URL"
           if [ "$CODE" -ge 500 ] || [ "$CODE" = "000" ]; then
             echo "❌ El sitio no responde bien tras el deploy"
-            echo "   Rollback: ssh al VPS → ~/scripts/rollback.sh last"
+            echo "   Rollback: ssh al servidor → ~/backups/$ENV_NAME/ (último backup)"
             exit 1
           fi
           echo "🎉 Deploy OK — $(date '+%Y-%m-%d %H:%M:%S')"
