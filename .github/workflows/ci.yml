@@ -12,10 +12,11 @@
 #
 #   🔑 secrets ──┐
 #   🧹 lint    ──┼── corren EN PARALELO (no dependen entre sí)
-#   🧪 phpunit ──┘
+#   🧪 phpunit ──┘   (uno por plugin: admin-utils y currencies)
 #        │
 #        └──► 📊 sonarcloud   (needs: phpunit → espera a que los tests
 #                              pasen y usa su coverage)
+#                              ⏸ desactivado hasta tener SONAR_ENABLED=true
 #
 # ¿CUÁNDO CORRE Y QUÉ HACE EN CADA CASO?
 #
@@ -71,15 +72,15 @@ name: CI
 
 # ── Disparadores ────────────────────────────────────────────
 #   push         → al subir commits a dev o a master
-#   pull_request → al abrir un PR hacia master o al actualizarlo
+#   pull_request → al abrir un PR hacia master (o dev) o al actualizarlo
 #                  (cada push a dev con el PR abierto lo re-ejecuta)
 #   workflow_dispatch → botón "Run workflow" en la pestaña Actions
 on:
   push:
-#    branches: [ dev, master ]
-    branches: [ otro ]
+    branches: [ dev, master ]
   pull_request:
-    branches: [ otro ]
+    # dev también, para poder probar ramas de trabajo con un PR → dev
+    branches: [ master, dev ]
   workflow_dispatch:
 
 # ── Concurrencia ────────────────────────────────────────────
@@ -100,8 +101,8 @@ permissions:
 
 # ── Variables comunes a todos los jobs ──────────────────────
 env:
-  # Ruta del plugin que tiene tests (se reutiliza en varios pasos)
-  PLUGIN_DIR: www/html/public_html/wp-content/plugins/solu-admin-utils
+  # Carpeta donde viven los plugins propios (solu-*)
+  PLUGINS_DIR: www/html/public_html/wp-content/plugins
 
 jobs:
 
@@ -203,9 +204,9 @@ jobs:
   # definir, código muerto, malas prácticas. Las reglas están en
   # eslint.config.mjs (raíz del repo).
   #
-  # continue-on-error: true → INFORMA pero NO bloquea, mientras
-  # quede deuda de lint antigua. Cuando pase limpio, ponlo en false
-  # para que un error de lint ponga el PR en rojo.
+  # Bloquea: un error de lint pone el PR en rojo (hoy pasa limpio).
+  # Si algún día necesitas que solo informe, añade
+  # "continue-on-error: true" al job.
   #
   # if: no corre en el push a master (ese código ya se revisó en el PR).
   # ===========================================================
@@ -213,7 +214,6 @@ jobs:
     name: 🧹 ESLint
     if: github.event_name != 'push' || github.ref_name != 'master'
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
 
       # Descarga el código del repositorio (solo el último commit)
@@ -235,45 +235,45 @@ jobs:
       - name: 📦 npm ci
         run: npm ci --no-audit --no-fund
 
-      # Ejecuta ESLint solo sobre TU código JS.
-      #   --ignore-pattern → excluye librerías de terceros
-      #                      (vendor, Bootstrap, archivos .min.js)
-      #   --no-error-on-unmatched-pattern → no falla si alguna carpeta
-      #                      todavía no tiene archivos .js
-      #   "**/*.js" → todos los .js en cualquier subcarpeta
-      #               (entre comillas para que lo expanda ESLint y no bash)
+      # Ejecuta ESLint igual que en local (npm run lint).
+      # Las rutas propias están en MIS_RUTAS de eslint.config.mjs y
+      # las librerías de terceros en su bloque "ignores": un único
+      # sitio para local y CI.
       - name: 🧹 Ejecutar ESLint
-        run: |
-          npx eslint --no-error-on-unmatched-pattern \
-            --ignore-pattern "**/vendor/**" \
-            --ignore-pattern "**/bootstrap-*/**" \
-            --ignore-pattern "**/*.min.js" \
-            "www/html/public_html/wp-content/plugins/solu-admin-utils/**/*.js" \
-            "www/html/public_html/wp-content/plugins/solu-currencies-exchange-rate/**/*.js" \
-            "www/html/public_html/wp-content/plugins/solu-generate-html/**/*.js" \
-            "www/html/public_html/wp-content/plugins/solu-product-log-history/**/*.js" \
-            "www/html/public_html/wp-content/themes/flatsome-child/**/*.js" \
-            "www/html/public_html/soluciones-tools/**/*.js"
+        run: npm run lint
 
   # ===========================================================
-  # JOB 2 — 🧪 PHPUnit + coverage
+  # JOB 2 — 🧪 PHPUnit + coverage (un job por plugin)
   # -----------------------------------------------------------
-  # Ejecuta los tests de solu-admin-utils (tests/Unit/*Test.php).
+  # Ejecuta los tests de cada plugin que tiene tests/Unit/*Test.php.
+  # strategy.matrix → GitHub lanza UNA copia del job por cada valor
+  # de "plugin", en paralelo. Para añadir otro plugin con tests,
+  # agrégalo a la lista.
+  # fail-fast: false → si falla un plugin, el otro termina igual
+  # (ves todos los errores de una vez).
+  #
   # Si un test falla → el job queda en rojo → el PR queda en rojo.
   #
-  # Además genera coverage/clover.xml: un XML que dice qué líneas
-  # del código ejecutaron los tests. SonarCloud lo usa para calcular
-  # el % de cobertura.
+  # Además genera coverage/clover.xml (qué líneas ejecutaron los
+  # tests). SonarCloud lo usa para calcular el % de cobertura.
   #
-  # Recuerda: PHPUnit NO falla por falta de tests (si una clase no
-  # tiene tests, no hay nada que falle). Quien exige cobertura
-  # (≥ 80 % en código nuevo) es el Quality Gate de SonarCloud.
+  # Coverage con PCOV (no Xdebug): Xdebug rompía los tests que
+  # esperan DateMalformedStringException.
   #
   # Sin "if": corre siempre (en master, solo para alimentar a Sonar).
   # ===========================================================
   phpunit:
-    name: 🧪 PHPUnit
+    name: 🧪 PHPUnit (${{ matrix.plugin }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        plugin:
+          - solu-admin-utils
+          - solu-currencies-exchange-rate
+    defaults:
+      run:
+        working-directory: ${{ env.PLUGINS_DIR }}/${{ matrix.plugin }}
     steps:
 
       # Descarga el código del repositorio
@@ -282,47 +282,41 @@ jobs:
 
       # Instala PHP 8.3 (la misma versión que producción) con:
       #   tools: composer:v2 → gestor de dependencias de PHP
-      #   coverage: xdebug   → extensión que mide qué líneas se ejecutan
-      - name: 🐘 Setup PHP 8.3 + Xdebug
+      #   coverage: pcov     → extensión ligera que mide qué líneas se ejecutan
+      - name: 🐘 Setup PHP 8.3 + PCOV
         uses: shivammathur/setup-php@v2
         with:
           php-version: '8.3'
           tools: composer:v2
-          coverage: xdebug
+          coverage: pcov
 
       # Instala las dependencias del plugin (composer.json / .lock),
-      # incluidas las de desarrollo (phpunit).
-      # working-directory → ejecuta el comando dentro del plugin.
-      # vendor/ se crea SOLO aquí, en el runner: no está en git ni se
-      # despliega a producción.
+      # incluidas las de desarrollo (phpunit). En CI se usa vendor/
+      # normal: se crea SOLO en el runner, no está en git ni se despliega.
       #   --no-interaction → no hace preguntas
       #   --prefer-dist    → descarga paquetes comprimidos (más rápido)
       #   --no-progress    → log más limpio
       - name: 📦 Composer install
-        working-directory: ${{ env.PLUGIN_DIR }}
         run: composer install --no-interaction --prefer-dist --no-progress
 
-      # Ejecuta los tests:
-      #   XDEBUG_MODE=coverage  → activa la medición en Xdebug
-      #                           (solo para este comando)
+      # Ejecuta los tests con coverage:
       #   --coverage-clover=... → guarda el reporte de cobertura
       #   --testdox             → salida legible: "✔ Truncate corta y anade sufijo"
       - name: 🧪 Tests + coverage
-        working-directory: ${{ env.PLUGIN_DIR }}
         run: |
-          XDEBUG_MODE=coverage vendor/bin/phpunit \
+          vendor/bin/phpunit -c phpunit.xml \
             --coverage-clover=coverage/clover.xml \
             --testdox
 
-      # Guarda clover.xml como "artefacto" para el job de SonarCloud.
-      # Cada job corre en una máquina distinta, así que los archivos
-      # no se comparten solos: hay que subirlos y bajarlos.
+      # Guarda clover.xml como "artefacto" (uno por plugin) para el job
+      # de SonarCloud. Cada job corre en una máquina distinta, así que
+      # los archivos no se comparten solos: hay que subirlos y bajarlos.
       # retention-days: 7 → GitHub lo borra a los 7 días.
       - name: 📤 Guardar coverage
         uses: actions/upload-artifact@v6
         with:
-          name: coverage
-          path: ${{ env.PLUGIN_DIR }}/coverage/clover.xml
+          name: coverage-${{ matrix.plugin }}
+          path: ${{ env.PLUGINS_DIR }}/${{ matrix.plugin }}/coverage/clover.xml
           retention-days: 7
 
   # ===========================================================
@@ -344,11 +338,16 @@ jobs:
   #
   # Ojo: este job en verde significa "el análisis se subió bien",
   # NO "el código pasó el Quality Gate" (eso lo dice el check de la app).
+  #
+  # ⏸ DESACTIVADO hasta configurar SonarCloud para adcomputers
+  #   (sonar-project.properties aún apunta al proyecto de navdyelstore).
+  #   Para activarlo: Settings → Secrets and variables → Actions →
+  #   Variables → SONAR_ENABLED = true (y el secret SONAR_CLOUD_TOKEN).
   # ===========================================================
   sonarcloud:
     name: 📊 SonarCloud
     needs: phpunit
-    if: github.event_name == 'pull_request' || github.ref_name == 'master'
+    if: vars.SONAR_ENABLED == 'true' && (github.event_name == 'pull_request' || github.ref_name == 'master')
     runs-on: ubuntu-latest
     env:
       SONAR_URL: https://sonarcloud.io
@@ -362,13 +361,18 @@ jobs:
         with:
           fetch-depth: 0
 
-      # Baja el clover.xml que subió el job de PHPUnit y lo coloca en
-      # la ruta que indica sonar.php.coverage.reportPaths.
-      - name: 📥 Recuperar coverage
+      # Baja los clover.xml que subió cada job de PHPUnit y los coloca
+      # en las rutas de sonar.php.coverage.reportPaths.
+      - name: 📥 Recuperar coverage (solu-admin-utils)
         uses: actions/download-artifact@v7
         with:
-          name: coverage
-          path: ${{ env.PLUGIN_DIR }}/coverage
+          name: coverage-solu-admin-utils
+          path: ${{ env.PLUGINS_DIR }}/solu-admin-utils/coverage
+      - name: 📥 Recuperar coverage (solu-currencies-exchange-rate)
+        uses: actions/download-artifact@v7
+        with:
+          name: coverage-solu-currencies-exchange-rate
+          path: ${{ env.PLUGINS_DIR }}/solu-currencies-exchange-rate/coverage
 
       # ── Diagnóstico previo ─────────────────────────────────
       # No imprime el token. Comprueba 3 cosas y, si alguna falla, se
