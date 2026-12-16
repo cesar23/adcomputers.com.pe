@@ -75,3 +75,4 @@ require_once SOLU_CURRENCIES_EXCHANGE_PATH . 'includes/utils/LogUtils.php';
 require_once SOLU_CURRENCIES_EXCHANGE_PATH . 'includes/functions.php';
 require_once SOLU_CURRENCIES_EXCHANGE_PATH . 'includes/storage_functions.php';
 require_once SOLU_CURRENCIES_EXCHANGE_PATH . 'includes/theme_functions.php';
+require_once SOLU_CURRENCIES_EXCHANGE_PATH . 'includes/front_filters.php';
