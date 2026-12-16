@@ -17,6 +17,12 @@ function saveStorageTable()
     global $wpdb;
     $json_file = SOLU_CURRENCIES_EXCHANGE_STORAGE_JSON;
 
+    // Sin tablas del plugin no se consulta la BD (evita errores SQL en cada
+    // petición); el aviso del admin indica cómo crearlas.
+    if (function_exists('solu_currencies_exchange_tables_ok') && !solu_currencies_exchange_tables_ok()) {
+        return array();
+    }
+
     maybe_create_file($json_file);
 
     $table_name = SOLU_CURRENCIES_EXCHANGE_TABLE;
@@ -26,7 +32,7 @@ function saveStorageTable()
         FROM {$table_name}
         where  active=1 ", ARRAY_A);
     $data = array();
-    foreach ($results as $result) {
+    foreach ((array) $results as $result) {
         $currency = new SoluCurrenciesExchange(
             $result['id'],
             '',

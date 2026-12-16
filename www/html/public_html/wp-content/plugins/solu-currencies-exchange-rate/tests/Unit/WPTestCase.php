@@ -38,6 +38,18 @@ abstract class WPTestCase extends TestCase
     $wpdb->prefix = 'wp_';
     $wpdb->last_error = '';
     $GLOBALS['wpdb'] = $wpdb;
+
+    // Por defecto las tablas del plugin existen (SHOW TABLES LIKE ...).
+    // Cada prueba puede redefinirlo; byDefault() deja que la prueba lo pise.
+    $wpdb->shouldReceive('esc_like')->andReturnUsing(fn($s) => $s)->byDefault();
+    $wpdb->shouldReceive('prepare')->andReturn('SQL')->byDefault();
+    $wpdb->shouldReceive('get_col')->andReturn([
+      SOLU_CURRENCIES_EXCHANGE_TABLE,
+      SOLU_CURRENCIES_EXCHANGE_TABLE_LOG,
+    ])->byDefault();
+    // Reinicia la cache estática de solu_currencies_exchange_tables_ok()
+    solu_currencies_exchange_tables_ok(true);
+
     return $wpdb;
   }
 

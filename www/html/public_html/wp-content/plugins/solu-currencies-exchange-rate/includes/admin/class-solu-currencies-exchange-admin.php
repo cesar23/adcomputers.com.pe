@@ -51,6 +51,12 @@ class Solu_Currencies_Exchange_Admin
     {
         global $wpdb;
 
+        // Sin tablas no se puede listar ni guardar: el aviso de error (arriba,
+        // con el botón "Crear tablas ahora") ya lo explica.
+        if (!$this->tables_ready()) {
+            return;
+        }
+
         // Verificar si se ha enviado el formulario
         if ($_SERVER['REQUEST_METHOD'] == 'POST') {
             // Procesar el formulario
@@ -163,6 +169,24 @@ class Solu_Currencies_Exchange_Admin
 
         echo '</div>';
     }
+    /**
+     * Comprueba que existan las tablas del plugin; si faltan, pinta la cabecera
+     * de la página con el mensaje de error.
+     *
+     * @return bool
+     */
+    private function tables_ready(): bool
+    {
+        if (solu_currencies_exchange_tables_ok()) {
+            return true;
+        }
+        echo '<div class="wrap"><h1>Administración de Monedas</h1>';
+        echo '<div class="alert alert-danger"><p>'
+            . esc_html__('No existen las tablas del plugin en la base de datos. Usa el botón "Crear tablas ahora" del aviso de arriba.', 'solu-currencies-exchange')
+            . '</p></div></div>';
+        return false;
+    }
+
     public function display_info_page()
     {
         include SOLU_CURRENCIES_EXCHANGE_PATH . 'templates/admin/info.php';
@@ -170,6 +194,9 @@ class Solu_Currencies_Exchange_Admin
 
     public function display_definir_moneda_page()
     {
+        if (!$this->tables_ready()) {
+            return;
+        }
         if ($_SERVER['REQUEST_METHOD'] == 'POST') {
             // Procesar el formulario
             if (isset($_POST['action']) && $_POST['action'] == 'create') {
