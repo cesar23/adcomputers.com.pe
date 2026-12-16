@@ -31,7 +31,7 @@
 #     3. Verificar         → permisos, disco y rsync en el servidor
 #     4. Backup            → copia de lo que hay ahora (para rollback)
 #     5. rsync             → subir los archivos nuevos
-#     6. Permisos y caché  → 755/644 + purgar LiteSpeed
+#     6. Permisos y caché  → 755/644 + caché (LiteSpeed o Apache)
 #     7. Smoke test        → ¿el sitio sigue respondiendo?
 #
 # ¿POR QUÉ NO HAY TESTS AQUÍ?
@@ -565,45 +565,81 @@ jobs:
           echo "✅ Todos los directorios sincronizados"
 
       # ── 6. Permisos y limpieza de caché ───────────────────
-      # Se ejecuta EN EL SERVIDOR.
-      # • Busca el binario de PHP (LiteSpeed, CloudLinux o sistema):
-      #   prueba rutas típicas y se queda con la primera que existe.
-      # • Descarga wp-cli.phar en ~/ si no existe (solo la 1ª vez).
-      #   wp() es una función "atajo" para no repetir PHP + phar + ruta.
-      # • [1/3] Permisos estándar de WordPress en lo desplegado:
-      #         carpetas 755 (rwxr-xr-x), archivos 644 (rw-r--r--).
-      #         find ... -exec chmod ... {} + → aplica a todos de una vez.
-      # • [2/3] Purga la caché de LiteSpeed con WP-CLI, para que los
-      #         visitantes vean los cambios al momento.
-      # • [3/3] Fallback: borra los CSS/JS combinados que LiteSpeed
-      #         guarda en disco, por si el purge no funcionó.
+      # El servidor puede ser LiteSpeed (OpenLiteSpeed/LSWS) o Apache
+      # (p. ej. alwaysdata). Por eso primero se DETECTA y luego se
+      # limpia solo lo que aplica.
+      #
+      # a) En el RUNNER: se pide la cabecera "Server" del sitio
+      #    (curl -sI). Si dice "LiteSpeed" o trae "x-litespeed-cache",
+      #    es LiteSpeed. Se pasa al servidor como SERVER_HEADER.
+      # b) En el SERVIDOR: se mira si existe /usr/local/lsws o un
+      #    proceso litespeed/lshttpd (por si un CDN oculta la cabecera).
+      #
+      #   WEB_SERVER = litespeed | apache | desconocido
+      #
+      # Pasos en el servidor:
+      #   [1/4] Permisos estándar de WordPress (dirs 755 / files 644).
+      #   [2/4] Caché de objetos de WordPress (wp cache flush) → siempre.
+      #   [3/4] LiteSpeed Cache → SOLO si el servidor es LiteSpeed:
+      #         wp litespeed-purge all + borrar wp-content/litespeed/css|js
+      #         (si el plugin no está activo, no se toca nada).
+      #   [4/4] Caché de página genérica en disco (wp-content/cache/:
+      #         WP Super Cache, W3TC, WP Fastest Cache...) → siempre
+      #         que exista.
+      #
+      # WP-CLI se descarga una vez en ~/wp-cli.phar. wp() es un atajo
+      # para no repetir PHP + phar + ruta.
       - name: ⚙️ Permisos y caché
         run: |
-          ssh vps "WP_ROOT='$WP_ROOT' DEPLOY_DIRS='$DEPLOY_DIRS' bash -s" <<'ENDSSH'
+          # a) Detección desde fuera, como un visitante
+          #    -s silencioso  -I solo cabeceras  -L sigue redirecciones
+          #    tr -d '\r' → quita el \r de fin de línea HTTP
+          SERVER_HEADER=$(curl -sIL --max-time 20 "$SITE_URL" | tr -d '\r' \
+            | grep -iE '^(server|x-litespeed-cache):' | tr '\n' ' ' || true)
+          echo "🌐 Cabeceras: ${SERVER_HEADER:-ninguna}"
+
+          ssh vps "WP_ROOT='$WP_ROOT' DEPLOY_DIRS='$DEPLOY_DIRS' SERVER_HEADER='$SERVER_HEADER' bash -s" <<'ENDSSH'
             read -ra DIRS <<< "$DEPLOY_DIRS"
             WP_CLI_PHAR="$HOME/wp-cli.phar"
 
-            # Detectar PHP: rutas típicas de LiteSpeed / CloudLinux / sistema
-            # [ -x "$p" ] → ¿existe y es ejecutable?  break → dejar de buscar
+            # ── Detectar servidor web ──────────────────────────
+            # grep -qi → busca sin distinguir mayúsculas y sin imprimir
+            if echo "$SERVER_HEADER" | grep -qiE 'litespeed'; then
+              WEB_SERVER="litespeed"
+            elif [ -d /usr/local/lsws ] || pgrep -x 'litespeed|lshttpd|openlitespeed' >/dev/null 2>&1; then
+              WEB_SERVER="litespeed"
+            elif echo "$SERVER_HEADER" | grep -qiE 'apache'; then
+              WEB_SERVER="apache"
+            elif command -v apache2 >/dev/null 2>&1 || command -v httpd >/dev/null 2>&1; then
+              WEB_SERVER="apache"
+            else
+              WEB_SERVER="desconocido"
+            fi
+            echo "🖥️  Servidor web: $WEB_SERVER"
+
+            # ── Detectar PHP ───────────────────────────────────
+            # Rutas típicas de LiteSpeed / CloudLinux; si no, el php del PATH
+            # (en alwaysdata/Apache suele ser este último).
             PHP_BIN=""
             for p in /usr/local/lsws/lsphp83/bin/php /usr/local/lsws/lsphp82/bin/php \
                      /usr/local/lsws/lsphp81/bin/php /opt/alt/php83/usr/bin/php \
-                     /opt/alt/php82/usr/bin/php /opt/alt/php81/usr/bin/php /usr/bin/php; do
+                     /opt/alt/php82/usr/bin/php /opt/alt/php81/usr/bin/php; do
               [ -x "$p" ] && { PHP_BIN="$p"; break; }
             done
-            # Si ninguna ruta sirvió, usar el "php" que haya en el PATH
             [ -n "$PHP_BIN" ] || PHP_BIN=$(command -v php || true)
             echo "🐘 PHP: ${PHP_BIN:-no encontrado}"
 
             # WP-CLI: se descarga una vez y se reutiliza en cada deploy
-            if [ ! -f "$WP_CLI_PHAR" ]; then
+            if [ -n "$PHP_BIN" ] && [ ! -f "$WP_CLI_PHAR" ]; then
               curl -sSL https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar -o "$WP_CLI_PHAR" \
                 && chmod +x "$WP_CLI_PHAR" && echo "⬇️  WP-CLI descargado"
             fi
-            # Atajo: "wp core version" = php wp-cli.phar --path=... core version
+            HAS_WP=0
+            [ -n "$PHP_BIN" ] && [ -f "$WP_CLI_PHAR" ] && HAS_WP=1
             wp() { "$PHP_BIN" "$WP_CLI_PHAR" --allow-root --path="$WP_ROOT" "$@"; }
+            [ "$HAS_WP" -eq 1 ] && echo "  WordPress $(wp core version 2>/dev/null || echo '?')"
 
-            echo "=== [1/3] Permisos (dirs 755 / files 644)"
+            echo "=== [1/4] Permisos (dirs 755 / files 644)"
             for DIR in "${DIRS[@]}"; do
               FULL="$WP_ROOT/$DIR"
               [ -d "$FULL" ] || { echo "  ⚠️  $DIR no encontrado"; continue; }
@@ -612,15 +648,34 @@ jobs:
               echo "  ✅ $DIR"
             done
 
-            echo "=== [2/3] Purge LiteSpeed"
-            if [ -n "$PHP_BIN" ] && [ -f "$WP_CLI_PHAR" ]; then
-              echo "  WordPress $(wp core version 2>/dev/null || echo '?')"
-              wp litespeed-purge all && echo "  ✅ litespeed-purge all" || echo "  ⚠️  purge falló (se aplica fallback)"
+            echo "=== [2/4] Caché de objetos de WordPress"
+            if [ "$HAS_WP" -eq 1 ]; then
+              wp cache flush >/dev/null 2>&1 && echo "  ✅ wp cache flush" || echo "  ⚠️  wp cache flush falló"
+            else
+              echo "  ⏭️  sin WP-CLI"
             fi
 
-            echo "=== [3/3] Fallback — caché en disco"
-            rm -rf "$WP_ROOT/wp-content/litespeed/css/" "$WP_ROOT/wp-content/litespeed/js/" "$WP_ROOT/wp-content/cache/" 2>/dev/null
-            echo "  ✅ litespeed/css, litespeed/js, cache/"
+            echo "=== [3/4] LiteSpeed Cache"
+            if [ "$WEB_SERVER" != "litespeed" ]; then
+              echo "  ⏭️  servidor $WEB_SERVER → no aplica"
+            elif [ "$HAS_WP" -eq 1 ] && ! wp plugin is-active litespeed-cache >/dev/null 2>&1; then
+              echo "  ⏭️  plugin litespeed-cache no activo"
+            else
+              if [ "$HAS_WP" -eq 1 ]; then
+                wp litespeed-purge all && echo "  ✅ litespeed-purge all" || echo "  ⚠️  purge falló (se aplica fallback)"
+              fi
+              # Fallback: CSS/JS combinados que el plugin guarda en disco
+              rm -rf "$WP_ROOT/wp-content/litespeed/css/" "$WP_ROOT/wp-content/litespeed/js/" 2>/dev/null
+              echo "  ✅ litespeed/css, litespeed/js"
+            fi
+
+            echo "=== [4/4] Caché de página en disco"
+            if [ -d "$WP_ROOT/wp-content/cache" ]; then
+              rm -rf "$WP_ROOT/wp-content/cache/"* 2>/dev/null
+              echo "  ✅ wp-content/cache/ vaciado"
+            else
+              echo "  ⏭️  no hay wp-content/cache/"
+            fi
           ENDSSH
 
       # ── 7. Smoke test: ¿el sitio sigue en pie? ────────────
