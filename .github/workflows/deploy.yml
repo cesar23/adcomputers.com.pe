@@ -123,15 +123,42 @@ env:
 
 jobs:
 
+
   # ===========================================================
   # JOB 1 — 🔎 Verificaciones previas (gate + sintaxis PHP)
   # Si cualquiera de los dos falla, el job 2 (deploy) NO se ejecuta
   # y en producción no se toca absolutamente nada.
   # ===========================================================
   check:
+
+
+
+
     name: 🔎 Verificaciones previas
     runs-on: ubuntu-latest
     steps:
+      - name: Volcar contextos
+        env:
+          GITHUB_CONTEXT: ${{ toJSON(github) }}
+          ENV_CONTEXT: ${{ toJSON(env) }}
+          VARS_CONTEXT: ${{ toJSON(vars) }}
+          JOB_CONTEXT: ${{ toJSON(job) }}
+          STEPS_CONTEXT: ${{ toJSON(steps) }}
+          RUNNER_CONTEXT: ${{ toJSON(runner) }}
+          STRATEGY_CONTEXT: ${{ toJSON(strategy) }}
+          MATRIX_CONTEXT: ${{ toJSON(matrix) }}
+          NEEDS_CONTEXT: ${{ toJSON(needs) }}
+          INPUTS_CONTEXT: ${{ toJSON(inputs) }}
+        run: |
+          echo "github:  $GITHUB_CONTEXT"
+          echo "env:     $ENV_CONTEXT"
+          echo "vars:    $VARS_CONTEXT"
+          echo "job:     $JOB_CONTEXT"
+          echo "steps:   $STEPS_CONTEXT"
+          echo "runner:  $RUNNER_CONTEXT"
+          echo "matrix:  $MATRIX_CONTEXT"
+          echo "needs:   $NEEDS_CONTEXT"
+          echo "inputs:  $INPUTS_CONTEXT"
 
       # ── 🚦 Gate: ¿el PR pasó todos sus checks? ─────────────
       # if: solo en push (staging/master). En lanzamiento manual se salta.
