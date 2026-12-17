@@ -3,6 +3,7 @@
 namespace Models;
 
 use Config\Database;
+use Config\Tables;
 use \PDO;
 use Libs\WpPlugin;
 use Exception;
@@ -13,7 +14,7 @@ class OptionModel extends Database
 
 
     // Tables
-    private $db_table = "wp_options";
+    private $db_table = Tables::WP_OPTIONS;
 
 
 
@@ -98,7 +99,7 @@ class OptionModel extends Database
 
             //1. Actualizar  Nombre
             $sql = "UPDATE {$this->db_table} SET
-            option_value=?      
+            option_value=?
             where  option_name='woocs'";
 
             $stmt =  $this->getConnection()->prepare($sql);
@@ -144,7 +145,7 @@ class OptionModel extends Database
      */
     public function updateOptionTipoCambioV2Model($tipoCambioSoles,$currency_code)
     {
-        $this->db_table = 'wp_solu_currencies_exchange';
+        $this->db_table = Tables::WP_CURRENCIES;
 
         $tipoCambioSoles  = floatval($tipoCambioSoles);
 

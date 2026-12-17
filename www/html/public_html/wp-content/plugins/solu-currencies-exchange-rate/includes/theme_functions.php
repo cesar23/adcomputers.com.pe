@@ -311,23 +311,57 @@ if (!function_exists('solu_show_product_price_list')) {
 }
 
 
+if (!function_exists('solu_currencies_exchange_get_alternative_row')) {
+    /**
+     * Devuelve la moneda alternativa definida en "Definir Moneda", o null si no
+     * hay ninguna guardada.
+     *
+     * @return SoluCurrenciesExchange|null
+     */
+    function solu_currencies_exchange_get_alternative_row(): ?SoluCurrenciesExchange
+    {
+        $soluCurrencyAlternative = getStorageCurrencyAlternative();
+        if (empty($soluCurrencyAlternative) || empty($soluCurrencyAlternative->currency_alternative_code)) {
+            return null;
+        }
+        return getStorageTableJsonRow($soluCurrencyAlternative->currency_alternative_code);
+    }
+}
+
+if (!function_exists('solu_currencies_exchange_rows_valid')) {
+    /**
+     * Comprueba que la moneda local y la alternativa tengan datos para convertir
+     * precios: código de moneda y una tasa distinta de cero.
+     *
+     * @param SoluCurrenciesExchange|null $local
+     * @param SoluCurrenciesExchange|null $alternative
+     * @return bool
+     */
+    function solu_currencies_exchange_rows_valid($local, $alternative): bool
+    {
+        if (!($local instanceof SoluCurrenciesExchange) || !($alternative instanceof SoluCurrenciesExchange)) {
+            return false;
+        }
+        if (empty($local->currency_code) || empty($alternative->currency_code)) {
+            return false;
+        }
+        return floatval($alternative->currency_value) != 0;
+    }
+}
+
 if (!function_exists('solu_currencies_exchange_woocommerce_price_single')) {
     function solu_currencies_exchange_woocommerce_price_single(WC_Product $product)
     {
-
         // la moneda local es la que se usa en el sitio web, por lo que no es necesario pasarle el código de moneda
         $currency_storage_local = getStorageTableJsonRowLocal();
+        $currency_storage_alternative = solu_currencies_exchange_get_alternative_row();
 
-        // Si no existe la moneda PEN, retornar el precio original
-        if (! $currency_storage_local) {
-            return $product;
+        // Sin monedas válidas (tabla vacía o inexistente, moneda alternativa no
+        // definida...) → el precio normal de WooCommerce. Antes devolvía el objeto
+        // $product y el "echo" del tema fallaba.
+        if (!solu_currencies_exchange_rows_valid($currency_storage_local, $currency_storage_alternative)) {
+            return $product->get_price_html();
         }
-
-
-        // Obtener la información de la moneda PEN desde la base de datos
-        $soluCurrencyAlternative = getStorageCurrencyAlternative();
-        $currency_storage_alternative = getStorageTableJsonRow($soluCurrencyAlternative->currency_alternative_code);
-
 
         return solu_show_product_price_single($product, $currency_storage_local, $currency_storage_alternative);
     }

@@ -245,22 +245,24 @@ require_once dirname(__DIR__, 2) . '/vendor/autoload.php';
 reemplazarla por:
 ```injectablephp
 // Orden: COMPOSER_VENDOR_DIR (local, fuera de /mnt/e) → vendor/ (CI)
+// =========== > Start vendorAutoload
 $candidatos = array_filter([
-    getenv('COMPOSER_VENDOR_DIR') ?: null,
-    dirname(__DIR__, 2) . '/vendor',
+	getenv('COMPOSER_VENDOR_DIR') ?: null,
+	dirname(__DIR__, 2) . '/vendor',
 ]);
 $autoload = null;
 foreach ($candidatos as $dir) {
-  if (file_exists($dir . '/autoload.php')) {
-    $autoload = $dir . '/autoload.php';
-    break;
-  }
+	if (file_exists($dir . '/autoload.php')) {
+		$autoload = $dir . '/autoload.php';
+		break;
+	}
 }
 if ($autoload === null) {
-  fwrite(STDERR, "No se encontró autoload.php. Ejecuta primero: composer install\n");
-  exit(1);
+	fwrite(STDERR, "No se encontró autoload.php. Ejecuta primero: composer install\n");
+	exit(1);
 }
 require_once $autoload;
+// =========== > End vendorAutoload
 ```
 
 

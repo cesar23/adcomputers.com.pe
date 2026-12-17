@@ -2,6 +2,7 @@
 
 namespace Controllers;
 
+use Config\App;
 use Libs\UtilHelper;
 use Libs\Solulog;
 use Libs\AuthJWT;
@@ -47,8 +48,8 @@ class OptionWebController
      */
     private function validarTipoCambio($valor)
     {
-        $min = (float)($_ENV['TIPO_CAMBIO_MIN'] ?? 1);
-        $max = (float)($_ENV['TIPO_CAMBIO_MAX'] ?? 10);
+        $min = (float)($_ENV['TIPO_CAMBIO_MIN'] ?? App::TIPO_CAMBIO_MIN);
+        $max = (float)($_ENV['TIPO_CAMBIO_MAX'] ?? App::TIPO_CAMBIO_MAX);
         $tc = filter_var($valor, FILTER_VALIDATE_FLOAT);
         if ($tc === false || $tc < $min || $tc > $max) {
             $this->responderError400("tipo_cambio debe ser un numero entre $min y $max");

@@ -35,6 +35,17 @@ class ClientIp
         return $remote;
     }
 
+    /**
+     * true si la IP esta en IP_BLACKLIST (.env).
+     * Si tambien esta en LOGIN_IP_WHITELIST, manda la lista blanca: asi se puede
+     * bloquear un rango completo y dejar pasar una IP concreta.
+     */
+    public static function isBlacklisted(string $ip): bool
+    {
+        return self::inList($ip, self::envList('IP_BLACKLIST'))
+            && !self::inList($ip, self::envList('LOGIN_IP_WHITELIST'));
+    }
+
     /** Lee una lista separada por comas desde .env */
     public static function envList(string $key): array
     {
@@ -68,6 +79,10 @@ class ClientIp
         $ipBin = @inet_pton($ip);
         $subBin = @inet_pton($subnet);
         if ($ipBin === false || $subBin === false || strlen($ipBin) !== strlen($subBin)) {
+            return false;
+        }
+        // Un rango mal escrito ("1.2.3.4/" o "/99") se ignora: antes podia coincidir con todas las IPs
+        if (!ctype_digit($bits) || (int)$bits > strlen($ipBin) * 8) {
             return false;
         }
         $bits = (int)$bits;

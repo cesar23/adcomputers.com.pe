@@ -3,6 +3,7 @@
 namespace Libs;
 
 use Config\Database;
+use Config\Tables;
 use PDO;
 
 /**
@@ -54,13 +55,13 @@ class ProductHistory
     /** Prefijo de tablas de WordPress. */
     public static function prefix(): string
     {
-        return $_ENV['DB_PREFIX'] ?? 'wp_';
+        return Tables::WP_PREFIX;
     }
 
     /** Nombre de la tabla del historial. */
     public static function table(): string
     {
-        return self::prefix() . 'solu_product_log_history';
+        return Tables::WP_PRODUCT_HISTORY;
     }
 
     /**

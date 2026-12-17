@@ -242,3 +242,132 @@ function delete_table()
     
 
 }
+
+
+// ---------------------------------------------------------------------------
+// VALIDACIÓN DE TABLAS DEL PLUGIN
+// ---------------------------------------------------------------------------
+// El hook de activación solo corre al activar el plugin. Si la base de datos se
+// restaura/importa sin estas tablas (o se borran a mano), el plugin queda activo
+// pero sin tablas: las consultas fallan y los precios se pintan mal. Estas
+// funciones lo detectan, muestran un error en el admin y permiten recrearlas.
+
+if (!defined('SOLU_CURRENCIES_EXCHANGE_ACTION_CREATE_TABLES')) {
+    define('SOLU_CURRENCIES_EXCHANGE_ACTION_CREATE_TABLES', 'solu_currencies_exchange_create_tables');
+}
+
+if (!function_exists('solu_currencies_exchange_missing_tables')) {
+    /**
+     * Devuelve las tablas del plugin que no existen en la base de datos.
+     *
+     * Hace una sola consulta (SHOW TABLES LIKE 'prefijo_solu_currencies_exchange%').
+     *
+     * @return string[] Nombres de las tablas que faltan (vacío si están todas).
+     */
+    function solu_currencies_exchange_missing_tables(): array
+    {
+        global $wpdb;
+
+        $required = array(SOLU_CURRENCIES_EXCHANGE_TABLE, SOLU_CURRENCIES_EXCHANGE_TABLE_LOG);
+        $like     = $wpdb->esc_like(SOLU_CURRENCIES_EXCHANGE_TABLE) . '%';
+        $found    = $wpdb->get_col($wpdb->prepare('SHOW TABLES LIKE %s', $like));
+
+        return array_values(array_diff($required, (array) $found));
+    }
+}
+
+if (!function_exists('solu_currencies_exchange_tables_ok')) {
+    /**
+     * Indica si existen todas las tablas del plugin. El resultado se guarda
+     * durante la petición para no repetir la consulta.
+     *
+     * @param bool $refresh true para volver a consultar la base de datos.
+     * @return bool
+     */
+    function solu_currencies_exchange_tables_ok(bool $refresh = false): bool
+    {
+        static $ok = null;
+        if ($ok === null || $refresh) {
+            $ok = empty(solu_currencies_exchange_missing_tables());
+        }
+        return $ok;
+    }
+}
+
+if (!function_exists('solu_currencies_exchange_tables_notice')) {
+    /**
+     * Aviso de error en el admin cuando faltan tablas del plugin, con un botón
+     * para crearlas. También muestra el resultado tras pulsar el botón.
+     *
+     * @return void
+     */
+    function solu_currencies_exchange_tables_notice(): void
+    {
+        if (!current_user_can('manage_options')) {
+            return;
+        }
+
+        // Resultado de la acción "Crear tablas ahora"
+        $result = isset($_GET['solu_currencies_tables']) ? sanitize_key(wp_unslash($_GET['solu_currencies_tables'])) : '';
+        if ($result === 'created' && solu_currencies_exchange_tables_ok()) {
+            echo '<div class="notice notice-success is-dismissible"><p><strong>Solu Currencies Exchange:</strong> '
+                . esc_html__('Las tablas del plugin se crearon correctamente.', 'solu-currencies-exchange')
+                . '</p></div>';
+            return;
+        }
+
+        $missing = solu_currencies_exchange_missing_tables();
+        if (empty($missing)) {
+            return;
+        }
+
+        $error_detail = '';
+        if ($result === 'error') {
+            $error_detail = '<p>' . esc_html__('No se pudieron crear las tablas. Revisa los permisos del usuario de la base de datos y el log de errores de PHP.', 'solu-currencies-exchange') . '</p>';
+        }
+
+        $action_url = admin_url('admin-post.php');
+        echo '<div class="notice notice-error">'
+            . '<p><strong>Solu Currencies Exchange:</strong> '
+            . esc_html__('el plugin está activo pero faltan sus tablas en la base de datos. Las monedas y los precios en moneda alternativa no funcionarán hasta crearlas.', 'solu-currencies-exchange')
+            . '</p>'
+            . '<p>' . esc_html__('Tablas que faltan:', 'solu-currencies-exchange') . ' <code>' . implode('</code>, <code>', array_map('esc_html', $missing)) . '</code></p>'
+            . $error_detail
+            . '<form method="post" action="' . esc_url($action_url) . '" style="margin-bottom:8px">'
+            . '<input type="hidden" name="action" value="' . esc_attr(SOLU_CURRENCIES_EXCHANGE_ACTION_CREATE_TABLES) . '">'
+            . wp_nonce_field(SOLU_CURRENCIES_EXCHANGE_ACTION_CREATE_TABLES, '_wpnonce', true, false)
+            . '<button type="submit" class="button button-primary">' . esc_html__('Crear tablas ahora', 'solu-currencies-exchange') . '</button>'
+            . '</form>'
+            . '</div>';
+    }
+}
+
+if (!function_exists('solu_currencies_exchange_handle_create_tables')) {
+    /**
+     * Acción admin-post: crea las tablas que falten y vuelve a la página anterior.
+     *
+     * @return void
+     */
+    function solu_currencies_exchange_handle_create_tables(): void
+    {
+        if (!current_user_can('manage_options')) {
+            wp_die(esc_html__('No tienes permisos para realizar esta acción.', 'solu-currencies-exchange'), '', array('response' => 403));
+        }
+        check_admin_referer(SOLU_CURRENCIES_EXCHANGE_ACTION_CREATE_TABLES);
+
+        create_tables();
+        $ok = solu_currencies_exchange_tables_ok(true);
+        if ($ok) {
+            // Que el JSON de cache se regenere desde la tabla nueva
+            if (file_exists(SOLU_CURRENCIES_EXCHANGE_STORAGE_JSON)) {
+                @unlink(SOLU_CURRENCIES_EXCHANGE_STORAGE_JSON);
+            }
+        } else {
+            solu_log('No se pudieron crear las tablas del plugin: ' . implode(', ', solu_currencies_exchange_missing_tables()), 'error');
+        }
+
+        $back = wp_get_referer() ?: admin_url('admin.php?page=solu-currencies-exchange');
+        wp_safe_redirect(add_query_arg('solu_currencies_tables', $ok ? 'created' : 'error', $back));
+        exit;
+    }
+}

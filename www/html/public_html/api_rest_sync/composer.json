@@ -1,9 +1,16 @@
 {
   "name": "steampixel/simple-php-router",
   "description": "This is a simple and small PHP router that can handel the whole url routing for your project.",
+  "scripts": {
+    "test": "phpunit",
+    "test:unit": "phpunit --testsuite unit"
+  },
   "require": {
     "firebase/php-jwt": "^6.0",
     "vlucas/phpdotenv": "^5.5"
+  },
+  "require-dev": {
+    "phpunit/phpunit": "^9.6"
   },
   "autoload": {
     "psr-4": {
