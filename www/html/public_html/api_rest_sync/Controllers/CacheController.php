@@ -5,6 +5,7 @@ namespace Controllers;
 use Libs\UtilHelper;
 use Libs\Solulog;
 use Libs\AuthJWT;
+use Libs\InputFilter;
 
 class CacheController
 {
@@ -49,7 +50,7 @@ class CacheController
             $cache_path = $_ENV['CACHE_PATH'] . $_ENV['DOMAIN_NAME'];
             $is_deleted_pub = false;
             $is_deleted_priv = false;
-            
+
             if (is_dir($cache_path . '/pub')) {
                 $is_deleted_pub = $this->clearDirectory($cache_path . '/pub');
             }
@@ -57,7 +58,7 @@ class CacheController
                 $is_deleted_priv = $this->clearDirectory($cache_path . '/priv');
             }
 
-            
+
             // Construir mensaje de respuesta
             $messages = [];
             if ($purge_sent) {
@@ -108,18 +109,18 @@ class CacheController
 
      /**
      * 🏠 LIMPIAR CACHÉ DE PORTADA/HOME
-     * 
+     *
      * Limpia únicamente la caché de la página principal (home/portada)
      * Igual que el plugin de WordPress cuando haces "Purge Front Page"
-     * 
+     *
      * Uso: POST /api/cache/purge-frontpage
      */
     public function purgeFrontPage()
     {
         $this->_auth();
 
-  
-        
+
+
         try {
             // Verificar que los headers no se hayan enviado
             if (headers_sent()) {
@@ -142,7 +143,7 @@ class CacheController
 
             // Log
             $msg = 'Caché de portada/home limpiada correctamente';
-          
+
 
             // Respuesta exitosa
             http_response_code(200);
@@ -151,7 +152,7 @@ class CacheController
                 "message" => $msg,
                 "details" => [
                     "type" => "front_page"
-                    
+
                 ]
             ]);
 
@@ -162,7 +163,7 @@ class CacheController
                 "message" => $e->getMessage()
             ]);
 
-            
+
         }
 
         exit();
@@ -170,13 +171,13 @@ class CacheController
 
      /**
      * 📄 LIMPIAR CACHÉ DE POST ESPECÍFICO
-     * 
+     *
      * Limpia la caché de un post/página/artículo específico por su ID o URL
      * Igual que el plugin de WordPress cuando editas un post
-     * 
+     *
      * Uso: POST /api/cache/purge-post
      * Body: { "post_id": 123 } o { "post_url": "/blog/mi-articulo" }
-     * 
+     *
      * @return void
      */
     public function purgePost()
@@ -184,11 +185,11 @@ class CacheController
         $this->_auth();
 
         $log = new Solulog("info_" . date('Y') . ".log", SYSTEM_PATH . "/Logs/");
-        
+
         try {
             // Obtener datos del POST
             $input = json_decode(file_get_contents('php://input'), true);
-            
+
             if (empty($input)) {
                 throw new \Exception("No se recibieron datos. Envía post_id o post_url");
             }
@@ -206,7 +207,7 @@ class CacheController
             if (isset($input['post_id']) && !empty($input['post_id'])) {
                 $post_id = intval($input['post_id']);
                 $post_identifier = "ID: $post_id";
-                
+
                 // Tags básicos que usa WordPress/LiteSpeed para cualquier post
                 $tags = [
                     'post_' . $post_id,      // Tag principal del post
@@ -219,33 +220,26 @@ class CacheController
                 $tags[] = 'product_' . $post_id;        // Tag de producto
                 $tags[] = 'product-single_' . $post_id; // Tag de página de producto individual
                 $tags[] = 'wc_product_' . $post_id;     // Tag alternativo WooCommerce
-                
+
                 // URLs a limpiar (ambas formas de acceder al producto)
                 $domain = $_ENV['DOMAIN_NAME'];
                 $cache_path = $_ENV['CACHE_PATH'] . $domain;
-                
+
                 // Formato 1: /?p=363
                 $cache_files_to_delete[] = $cache_path . '/pub/index.html@p=' . $post_id;
                 $cache_files_to_delete[] = $cache_path . '/pub/@p=' . $post_id . '.html';
                 $cache_files_to_delete[] = $cache_path . '/pub/index@p=' . $post_id . '.html';
-                
+
                 $log->LogInfo("Limpiando caché del post/producto ID: $post_id con tags: " . implode(', ', $tags), 'info');
             }
-            
+
             // Opción 2: Limpiar por URL del post/producto
             elseif (isset($input['post_url']) && !empty($input['post_url'])) {
+                // Valida la ruta (sin "..") y quita el slash inicial y final
+                $url_path = InputFilter::urlPath($input['post_url'], 'post_url');
                 $post_url = $input['post_url'];
                 $post_identifier = "URL: $post_url";
-                
-                // Limpiar URL para crear tag válido
-                $url_path = parse_url($post_url, PHP_URL_PATH);
-                if (!$url_path) {
-                    $url_path = $post_url;
-                }
-                
-                // Remover slash inicial y final
-                $url_path = trim($url_path, '/');
-                
+
                 // Tags para URLs
                 $tags = [
                     'url:/' . $url_path,     // Tag de URL específica
@@ -258,25 +252,25 @@ class CacheController
                     $product_slug = str_replace('product/', '', $url_path);
                     $tags[] = 'product_slug_' . $product_slug;
                     $tags[] = 'wc_product_url_' . $product_slug;
-                    
+
                     $log->LogInfo("Detectado producto WooCommerce con slug: $product_slug", 'info');
                 }
 
                 // Limpiar archivos físicos
                 $domain = $_ENV['DOMAIN_NAME'];
                 $cache_path = $_ENV['CACHE_PATH'] . $domain;
-                
+
                 // Archivos de caché a eliminar
                 $cache_files_to_delete[] = $cache_path . '/pub/' . $url_path . '/index.html';
                 $cache_files_to_delete[] = $cache_path . '/pub/' . $url_path . '.html';
             }
-            
+
             // Opción 3: Limpiar ambos (ID + URL slug del producto) - RECOMENDADO
             elseif (isset($input['product_id']) && isset($input['product_slug'])) {
                 $post_id = intval($input['product_id']);
-                $product_slug = $input['product_slug'];
+                $product_slug = InputFilter::slug($input['product_slug'], 'product_slug');
                 $post_identifier = "Producto ID: $post_id, Slug: $product_slug";
-                
+
                 // Combinar todos los tags posibles
                 $tags = [
                     // Tags por ID
@@ -286,17 +280,17 @@ class CacheController
                     'product_' . $post_id,
                     'product-single_' . $post_id,
                     'wc_product_' . $post_id,
-                    
+
                     // Tags por URL/Slug
                     'url:/product/' . $product_slug,
                     'page:product/' . $product_slug,
                     'product_slug_' . $product_slug,
                     'wc_product_url_' . $product_slug
                 ];
-                
+
                 $domain = $_ENV['DOMAIN_NAME'];
                 $cache_path = $_ENV['CACHE_PATH'] . $domain;
-                
+
                 // Limpiar ambas formas de URL
                 $cache_files_to_delete[] = $cache_path . '/pub/index.html@p=' . $post_id;
                 $cache_files_to_delete[] = $cache_path . '/pub/@p=' . $post_id . '.html';
@@ -304,7 +298,7 @@ class CacheController
                 $cache_files_to_delete[] = $cache_path . '/pub/product/' . $product_slug . '/index.html';
                 $cache_files_to_delete[] = $cache_path . '/pub/product/' . $product_slug . '.html';
             }
-            
+
             else {
                 throw new \Exception("Debes enviar 'post_id', 'post_url' o 'product_id' + 'product_slug'");
             }
@@ -355,15 +349,15 @@ class CacheController
     }
 
 
-    
+
     /**
      * 📝 LIMPIAR CACHÉ DE MÚLTIPLES POSTS
-     * 
+     *
      * Limpia la caché de varios posts a la vez
-     * 
+     *
      * Uso: POST /api/cache/purge-posts
      * Body: { "post_ids": [1, 2, 3, 4] } o { "post_urls": ["/post1", "/post2"] }
-     * 
+     *
      * @return void
      */
     public function purgePosts()
@@ -371,11 +365,11 @@ class CacheController
         $this->_auth();
 
         $log = new Solulog("info_" . date('Y') . ".log", SYSTEM_PATH . "/Logs/");
-        
+
         try {
             // Obtener datos del POST
             $input = json_decode(file_get_contents('php://input'), true);
-            
+
             if (empty($input)) {
                 throw new \Exception("No se recibieron datos");
             }
@@ -396,16 +390,16 @@ class CacheController
                     $count++;
                 }
             }
-            
+
             // Opción 2: Array de URLs
             elseif (isset($input['post_urls']) && is_array($input['post_urls'])) {
                 foreach ($input['post_urls'] as $url) {
-                    $url_path = trim(parse_url($url, PHP_URL_PATH), '/');
+                    $url_path = InputFilter::urlPath($url, 'post_urls');
                     $tags[] = 'url:/' . $url_path;
                     $count++;
                 }
             }
-            
+
             else {
                 throw new \Exception("Debes enviar 'post_ids' o 'post_urls' como array");
             }
@@ -493,7 +487,7 @@ class CacheController
      /**
      * Envía el header X-LiteSpeed-Purge para limpiar la caché
      * Este es el método que usa el plugin de WordPress
-     * 
+     *
      * @return bool True si se envió correctamente
      */
     private function sendLiteSpeedPurgeHeader()
@@ -508,10 +502,10 @@ class CacheController
         if (!headers_sent()) {
             // Purgar TODO (equivalente a *)
             header('X-LiteSpeed-Purge: *');
-            
+
             // También podemos enviar cache control
             header('X-LiteSpeed-Cache-Control: no-cache');
-            
+
             return true;
         }
 

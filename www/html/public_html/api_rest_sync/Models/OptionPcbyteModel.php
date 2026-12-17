@@ -3,6 +3,7 @@
 namespace Models;
 
 use Config\Database;
+use Config\Tables;
 use \PDO;
 use Exception;
 
@@ -13,7 +14,7 @@ use Exception;
 class OptionPcbyteModel extends Database
 {
     // Tables
-    private $db_table = "wp_options";
+    private $db_table = Tables::WP_OPTIONS;
 
     // Moneda (clave dentro de woocs) cuyo rate se actualiza
     private $currency_key = "PER";

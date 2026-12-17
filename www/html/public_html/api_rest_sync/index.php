@@ -1,20 +1,34 @@
 <?php
 // 2026-11-19
-const APP_VERSION = "3.2.2";
+
+use Config\App;
+use Libs\ClientIp;
+use Libs\UtilHelper;
+use Routers\InitRouter;
+
 // Load Composer autoloader
 require_once __DIR__ . "/vendor/autoload.php";
 
 // Load environment variables from .env.development file
 // Detectar el entorno: usar .env.development.development si existe, sino usar .env.development.production
-//$dotenv = Dotenv\Dotenv::createImmutable(__DIR__, '.env.development');
-$dotenv = Dotenv\Dotenv::createImmutable(__DIR__, '.env.production');
+$dotenv = Dotenv\Dotenv::createImmutable(__DIR__, '.env.development');
+//$dotenv = Dotenv\Dotenv::createImmutable(__DIR__, '.env.production');
 $dotenv->load();
 
 // Set timezone from .env.development or default
 date_default_timezone_set($_ENV['APP_TIMEZONE'] ?? 'America/Lima');
 
 // Include additional configuration
-include __DIR__ . '/Config/Config.php';
+require_once __DIR__ . '/Config/Config.php';
+
+// Sin clave secreta no se pueden firmar tokens de forma segura
+if (__SECRET_KEY__ === '') {
+    error_log('[api_rest_sync] Falta SECRET_KEY en el archivo .env');
+    http_response_code(500);
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode(['status' => 'error', 'error_id' => '500', 'error_msg' => 'Error de configuracion del servidor']);
+    exit();
+}
 
 // Generar y almacenar el requestId
 $requestId = uniqid('req_', true);
@@ -22,7 +36,7 @@ $_SERVER['REQUEST_ID'] = $requestId;
 
 // Headers de respuesta
 header('X-Request-ID: ' . $requestId);
-header('X-API-Version: ' . APP_VERSION);
+header('X-API-Version: ' . App::VERSION);
 
 // Función para registrar access log con rotación
 function logAccessRequest($requestId)
@@ -230,17 +244,13 @@ register_shutdown_function(function () use ($requestId) {
     echo $finalResponse;
 });
 
-// Define constants from environment variables
-define('__AUTH__', 'token');
-define('__SECRET_KEY__', $_ENV['SECRET_KEY'] ?? 'asdawdsd8ws.6@');
-define('__EXPIRE_TOKEN__', $_ENV['EXPIRE_TOKEN'] ?? 'PT1H'); // 1 Hour (DateInterval format)
-define('__EXPIRE_TOKEN_JWT__', (int)($_ENV['EXPIRE_TOKEN_JWT'] ?? 24));  // 24 Hours (for JWT)
-
-use Routers\InitRouter;
-
-define('SYSTEM_PATH', __DIR__ . DIRECTORY_SEPARATOR);
-
-// Define basepath from environment variables
-define('BASEPATH', $_ENV['APP_BASEPATH'] ?? '/api_rest_sync/');
+// Lista negra: estas IPs no pueden usar ninguna ruta de la API (IP_BLACKLIST en .env)
+$ip = ClientIp::get();
+if (ClientIp::isBlacklisted($ip)) {
+	http_response_code(403);
+	header('Content-Type: application/json; charset=utf-8');
+	echo json_encode(UtilHelper::error_403("Se bloqueó esta IP: $ip"), JSON_UNESCAPED_UNICODE);
+	exit();
+}
 
 new InitRouter();

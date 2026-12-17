@@ -4,6 +4,7 @@ namespace Routers;
 
 use Controllers\AuthController;
 use Controllers\AuthJWTController;
+use Libs\Logger;
 use Libs\Route;
 
 /**
@@ -44,6 +45,7 @@ class UserRouter
          * @method POST
          */
         Route::add(self::API_PATH . '/login', function () {
+			Logger::write('error', 'No se pudo migrar el hash del usuario ');
             $control = new AuthJWTController();
             $control->login();
         }, ['post']);
