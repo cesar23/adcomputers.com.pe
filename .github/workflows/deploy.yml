@@ -108,7 +108,7 @@ permissions:
   actions: read
   checks: read
 
-# ── Configuración común a staging y producción ──────────────
+# ── Configuración común a staging y producción ────────────
 #   (SITE_URL y WP_ROOT cambian por entorno: van en el job deploy,
 #    leídos de las variables del Environment)
 #   LOCAL_BASE  → raíz de WordPress DENTRO del repositorio
