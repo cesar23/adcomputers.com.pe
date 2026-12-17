@@ -249,3 +249,4 @@ www/html/public_html/.htaccess.bk
 [safe]
     directory = /mnt/e/projects_webs_resources/navdyelstore.itscripts_util_wp/generar_ssl_vhost_host/openssl.exe
 wp-config.*.php
+/.github/workflows/no_sirve.sh
