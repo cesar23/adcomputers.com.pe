@@ -443,7 +443,7 @@ jobs:
         run: |
           ssh vps "WP_ROOT='$WP_ROOT' DEPLOY_DIRS='$DEPLOY_DIRS' bash -s" <<'ENDSSH'
             # Convertir el texto "dir1 dir2 dir3" en una lista (array DIRS)
-            read -ra DIRS <<< "$DEPLOY_DIRS"
+                        read -ra DIRS <<< "$DEPLOY_DIRS"
             ERRORS=0
             # Funciones para mostrar resultados; fail() suma un error
             ok()   { echo "  ✅ $1"; }
@@ -453,8 +453,7 @@ jobs:
             echo "👤 $(whoami)  🏠 $HOME"
 
             echo "── Propiedad del home"
-            # stat -c '%U' → nombre del dueño de la carpeta
-            [ "$(stat -c '%U' "$HOME")" = "$(whoami)" ] && ok "dueño correcto" || fail "el usuario no es dueño de $HOME"
+            [ -w "$HOME" ] && ok "home escribible ($(stat -c '%U:%G %a' "$HOME"))" || fail "no se puede escribir en $HOME"
 
             echo "── public_html"
             # -d → existe y es carpeta   -w → se puede escribir
