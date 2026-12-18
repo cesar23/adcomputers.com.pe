@@ -179,9 +179,9 @@ curl -s http://localhost:9000/api/system/status    # → "status":"UP"
 | Project key | `cesar23_navdyelstore.it` | **Lo único importante:** tiene que coincidir con `sonar.projectKey` |
 | Main branch name | `dev` | La edición Community analiza una sola rama; el nombre es solo una etiqueta |
 
-**5. New code:** elige *Use the global setting* (*Previous version*) y pulsa **Create project**.
+**5. New code (No Se vee el Sonar Community):**  elige *Use the global setting* (*Previous version*) y pulsa **Create project**.
 
-**6. Método de análisis:** elige **Locally**. El resto del asistente (*build tool*, comandos) no hace falta: lo hace el script. Lo único que necesitas es el token del paso 7.
+**6. Método de análisis (No Se vee el Sonar Community):** elige **Locally**. El resto del asistente (*build tool*, comandos) no hace falta: lo hace el script. Lo único que necesitas es el token del paso 7.
 
 **7. Crea el token del SonarQube local.** Es el que pide `bash sonar-local.sh scan` (*"Token de SonarQube LOCAL"*). Puedes generarlo desde el asistente del paso 6 o, en cualquier momento, desde:
 
