@@ -108,7 +108,7 @@ permissions:
   actions: read
   checks: read
 
-# ── Configuración común a staging y producción ────────────
+# ── Configuración común a staging y producción ──────────────
 #   (SITE_URL y WP_ROOT cambian por entorno: van en el job deploy,
 #    leídos de las variables del Environment)
 #   LOCAL_BASE  → raíz de WordPress DENTRO del repositorio
@@ -139,6 +139,21 @@ jobs:
   #   2. outputs: del job lo publica como
   #        needs.setup.outputs.environment
   #   3. Los jobs que tienen "needs: setup" ya pueden leerlo.
+  #
+  # ⚠ OJO: aquí NO se cargan variables ni secrets.
+  #   setup solo DECIDE EL NOMBRE del entorno ("staging" o
+  #   "production"). Las vars/secrets se cargan más abajo, en la
+  #   línea "environment:" del job deploy.
+  #
+  # Recorrido completo (de la rama a las variables):
+  #   1. Rama        → push a staging (o Run workflow en master)
+  #   2. setup       → case: staging → "staging", master → "production"
+  #   3. outputs     → needs.setup.outputs.environment = "staging"
+  #   4. deploy      → environment: name: staging
+  #                    → GitHub carga vars.* y secrets.* de
+  #                      Settings → Environments → staging
+  #                    → los pasos ya pueden usar vars.SITE_URL,
+  #                      vars.WP_ROOT, secrets.VPS_HOST, etc.
   # ===========================================================
   setup:
     name: 🧭 Elegir entorno
@@ -383,10 +398,17 @@ jobs:
     name: 🚀 Deploy a ${{ needs.setup.outputs.environment }}
     needs: [setup, check]
     runs-on: ubuntu-latest
-    # environment → de aquí salen los secrets (VPS_*) y las variables
-    # (SITE_URL, WP_ROOT) de ESE entorno. Además GitHub aplica sus
-    # reglas: solo la rama permitida puede desplegar, y en production
-    # espera la aprobación de los "Required reviewers".
+    # environment → ESTA es la línea que carga las variables.
+    #   • name: viene de setup ("staging" o "production").
+    #   • Al ver ese nombre, GitHub abre Settings → Environments → <name>
+    #     y pone sus secrets (VPS_*) y variables (SITE_URL, WP_ROOT)
+    #     a disposición de TODOS los pasos de este job.
+    #   • Además aplica sus reglas: solo la rama permitida puede
+    #     desplegar, y en production espera la aprobación de los
+    #     "Required reviewers".
+    #   • Solo el job que tiene "environment:" ve esas vars/secrets.
+    #     Por eso el job check NO las ve (no tiene environment:) y
+    #     setup tampoco: solo pasa el nombre.
     # url → aparece como enlace en el resumen del run.
     environment:
       name: ${{ needs.setup.outputs.environment }}
