@@ -7,7 +7,7 @@ global $solu_currencies;
     <h1 class="wp-heading-inline">Crear Nueva Moneda</h1>
     <hr class="wp-header-end">
     <form method="post" action="" class="validate" novalidate="novalidate">
-        <table class="form-table" role="presentation">
+        <table class="form-table">
 
             <tr class="form-field">
                 <th scope="row"><label for="currency_name">Nombre de la moneda <span class="description">(obligatorio)</span></label></th>
@@ -40,7 +40,7 @@ global $solu_currencies;
                 </td>
             </tr>
 
-           
+
             <tr class="form-field">
                 <th scope="row"><label for="currency_symbol">Símbolo <span class="description">(obligatorio)</span></label></th>
                 <td>
