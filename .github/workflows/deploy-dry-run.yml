@@ -1,0 +1,618 @@
+# .github/workflows/deploy-dry-run.yml
+# =============================================================
+# 🧪 DRY-RUN — Ensayo del despliegue a PRODUCCIÓN (sin subir nada)
+# =============================================================
+#
+# ¿PARA QUÉ SIRVE?
+#   Hace TODAS las comprobaciones del deploy real (deploy.yml) contra
+#   el environment "production", pero NO ESCRIBE NADA en el servidor.
+#   Es un "ensayo general": si sale en verde, el deploy real debería
+#   funcionar; si sale en rojo, te dice qué falta antes de arriesgarte.
+#
+# ¿QUÉ NO HACE? (lo que sí hace deploy.yml)
+#   ✗ backup         → solo muestra QUÉ se copiaría y cuánto ocupa
+#   ✗ rsync real     → usa "rsync --dry-run": lista qué archivos
+#                      cambiarían, se crearían o se borrarían
+#   ✗ chmod          → no cambia permisos
+#   ✗ borrar caché   → solo detecta servidor web, PHP y WP-CLI
+#   ✗ descargar WP-CLI en el servidor
+#   En el servidor solo se LEE: test -w, df, du, ls, command -v...
+#   (lo único que se escribe es en el RUNNER de GitHub: la clave SSH
+#    y ~/.ssh/config, que se destruyen al terminar el job)
+#
+# ¿CUÁNDO CORRE?
+#   Solo a mano: Actions → 🧪 Deploy DRY-RUN (producción) → Run workflow
+#   → elige la rama master. No tiene "push": nunca corre solo.
+#
+# ¿QUÉ HACE? (5 jobs)
+#
+#   🔎 check ─────┬──► 🧪 phpunit (x2) ──► 📊 sonarcloud
+#   (rama +       │
+#    php -l +     └──► 🚀 dry-run  (environment: production)
+#    gate simulado)     1. ¿Están las vars/secrets?
+#                       2. SSH (¿la clave funciona?)
+#                       3. Verificar servidor (permisos, disco, rsync)
+#                       4. Backup SIMULADO (qué y cuánto)
+#                       5. rsync --dry-run (qué cambiaría)
+#                       6. Detectar servidor web / PHP / WP-CLI
+#                       7. Smoke test (el sitio responde)
+#                       8. Resumen en la página del run
+#
+# CONFIGURACIÓN NECESARIA
+#   Environment "production" (Settings → Environments → production):
+#     Secrets:   VPS_SSH_KEY, VPS_HOST, VPS_USER
+#     Variables: SITE_URL, WP_ROOT
+#   Secret de repositorio (Settings → Secrets and variables → Actions):
+#     SONAR_CLOUD_TOKEN  (solo si ejecutas SonarCloud)
+#
+# OJO CON EL ENVIRONMENT
+#   • deployment: false → GitHub carga las vars/secrets de production
+#     pero NO registra un "deployment" en el historial (no aparece
+#     como si hubieras desplegado).
+#   • Si production tiene "Required reviewers", el job dry-run
+#     también ESPERA tu aprobación (eso no se puede saltar).
+#   • Si production solo permite la rama master, lanzarlo desde
+#     otra rama falla. Por eso el job check exige master.
+#
+# -------------------------------------------------------------
+# GLOSARIO RÁPIDO
+#   runner   → máquina virtual Ubuntu de GitHub donde corre el job.
+#   job      → grupo de pasos que corre en UN runner.
+#   step     → un paso dentro del job (un comando o una acción).
+#   needs:   → este job espera a que otro termine BIEN.
+#   if:      → el job/paso solo corre si se cumple la condición.
+#   inputs.X → lo que eliges en el formulario de "Run workflow".
+#   ${{ }}   → expresión de GitHub: se sustituye ANTES de ejecutar.
+#   heredoc  → bloque <<'ENDSSH' ... ENDSSH: script enviado por SSH.
+# =============================================================
+
+name: 🧪 Deploy DRY-RUN (producción)
+
+on:
+  workflow_dispatch:
+    # Formulario que aparece al pulsar "Run workflow"
+    inputs:
+      run_sonar:
+        description: '¿Ejecutar también PHPUnit + SonarCloud?'
+        type: boolean
+        default: true
+
+# Un solo ensayo a la vez. Si lanzas otro, el anterior se cancela
+# (no pasa nada: no estaba escribiendo en ningún sitio).
+concurrency:
+  group: deploy-dry-run-${{ github.ref_name }}
+  cancel-in-progress: true
+
+# Mínimo privilegio: todo de SOLO LECTURA.
+#   pull-requests / actions / checks → para el gate simulado
+permissions:
+  contents: read
+  pull-requests: read
+  actions: read
+  checks: read
+
+# Igual que deploy.yml. Si cambias DEPLOY_DIRS allí, cámbialo aquí.
+env:
+  LOCAL_BASE: www/html/public_html
+  PLUGINS_DIR: www/html/public_html/wp-content/plugins
+  DEPLOY_DIRS: >-
+    wp-content/themes/flatsome-child
+    wp-content/plugins/solu-admin-utils
+    wp-content/plugins/solu-product-log-history
+    wp-content/plugins/solu-currencies-exchange-rate
+    wp-content/plugins/solu-generate-html
+    soluciones-tools
+
+jobs:
+
+  # ===========================================================
+  # JOB 1 — 🔎 Verificaciones previas (sin servidor)
+  #   • la rama es master (la única que va a production)
+  #   • gate SIMULADO: ¿el último PR a master pasó sus checks?
+  #     (solo informa; en el deploy real sí bloquearía)
+  #   • php -l en todos los directorios que se despliegan
+  # ===========================================================
+  check:
+    name: 🔎 Verificaciones previas
+    runs-on: ubuntu-latest
+    steps:
+
+      # ── ¿Rama correcta? ─────────────────────────────────────
+      # production = master. Además, el plan Free de SonarCloud solo
+      # analiza la rama principal (master) y los PR.
+      - name: 🧭 Rama → production
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          if [ "$BRANCH" != "master" ]; then
+            echo "❌ Lanzado desde '$BRANCH'. Este ensayo es de production → usa master."
+            exit 1
+          fi
+          echo "🌍 master → production (DRY-RUN: no se escribe nada)"
+
+      # ── 🚦 Gate simulado ───────────────────────────────────
+      # Misma lógica que deploy.yml, pero:
+      #   • mira UNA sola vez (sin esperar 15 min)
+      #   • continue-on-error: true → si falla, sale en amarillo/rojo
+      #     pero NO detiene el ensayo. Es solo información:
+      #     "si esto fuera un push a master, ¿el gate dejaría pasar?"
+      - name: 🚦 Gate simulado (solo informa)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          REQUIRED_WORKFLOWS: "CI"
+        run: |
+          # ¿Qué PR mergeado a master trajo este commit?
+          PR=$(gh api "repos/$REPO/commits/$SHA/pulls" \
+                 --jq '[.[] | select(.merged_at != null and .base.ref == "master")] | first // empty')
+          if [ -z "$PR" ]; then
+            echo "⚠️  El commit actual de master no viene de un PR mergeado."
+            echo "   En un deploy real por push, el gate lo BLOQUEARÍA."
+            exit 1
+          fi
+          PR_NUM=$(echo "$PR" | jq -r '.number')
+          HEAD_SHA=$(echo "$PR" | jq -r '.head.sha')
+          echo "🔗 PR #$PR_NUM — último commit del PR: ${HEAD_SHA:0:7}"
+
+          # Resultado más reciente de cada workflow del PR
+          WF_RUNS=$(gh api "repos/$REPO/actions/runs?head_sha=$HEAD_SHA&per_page=100" \
+            --jq '.workflow_runs | map(select(.event == "pull_request")) | group_by(.name) | map(max_by(.run_number)) | .[] | "\(.name)|\(.status)|\(.conclusion)"')
+          FAILED=0
+          IFS='|' read -ra REQ <<< "$REQUIRED_WORKFLOWS"
+          for W in "${REQ[@]}"; do
+            LINE=$(echo "$WF_RUNS" | grep "^$W|" || true)
+            CONCL=$(echo "$LINE" | cut -d'|' -f3)
+            if   [ -z "$LINE" ];           then echo "  ⚠️  $W: no se ejecutó en el PR"; FAILED=1
+            elif [ "$CONCL" = "success" ]; then echo "  ✅ $W"
+            else                                echo "  ❌ $W: ${CONCL:-en curso}"; FAILED=1
+            fi
+          done
+          [ "$FAILED" -eq 0 ] && echo "✅ El gate dejaría pasar" || { echo "⚠️  El gate BLOQUEARÍA un deploy real"; exit 1; }
+
+      - name: 📥 Checkout
+        uses: actions/checkout@v5
+
+      - name: 🐘 Setup PHP 8.3
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+
+      # Igual que deploy.yml: un error de sintaxis = sitio caído.
+      - name: 🔎 php -l
+        run: |
+          ERR=0
+          for DIR in $DEPLOY_DIRS; do
+            if [ ! -d "$LOCAL_BASE/$DIR" ]; then
+              echo "❌ No existe en el repo: $DIR"; ERR=1; continue
+            fi
+            N=0
+            while IFS= read -r -d '' f; do
+              N=$((N + 1))
+              php -l "$f" > /dev/null || { echo "❌ $f"; ERR=1; }
+            done < <(find "$LOCAL_BASE/$DIR" -name '*.php' \
+                       -not -path '*/vendor/*' -not -path '*/tests/*' -print0)
+            echo "✅ $DIR ($N archivos .php)"
+          done
+          exit $ERR
+
+  # ===========================================================
+  # JOB 2 — 🧪 PHPUnit + coverage (uno por plugin)
+  #   Igual que ci.yml. Sirve para dos cosas:
+  #     • validar que los tests pasan con el código de master
+  #     • generar coverage/clover.xml para SonarCloud
+  #   Solo corre si marcaste "Ejecutar también PHPUnit + SonarCloud".
+  # ===========================================================
+  phpunit:
+    name: 🧪 PHPUnit (${{ matrix.plugin }})
+    needs: check
+    if: inputs.run_sonar
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        plugin:
+          - solu-admin-utils
+          - solu-currencies-exchange-rate
+    defaults:
+      run:
+        working-directory: ${{ env.PLUGINS_DIR }}/${{ matrix.plugin }}
+    steps:
+      - name: 📥 Checkout
+        uses: actions/checkout@v5
+
+      # PCOV para coverage (Xdebug rompe tests de DateMalformedStringException)
+      - name: 🐘 Setup PHP 8.3 + PCOV - ${{matrix.plugin}}
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          tools: composer:v2
+          coverage: pcov
+
+      - name: 📦 Composer install - ${{matrix.plugin}}
+        run: composer install --no-interaction --prefer-dist --no-progress
+
+      - name: 🧪 Tests + coverage - ${{matrix.plugin}}
+        run: |
+          vendor/bin/phpunit -c phpunit.xml \
+            --coverage-clover=coverage/clover.xml \
+            --testdox
+
+      - name: 📤 Guardar coverage - ${{matrix.plugin}}
+        uses: actions/upload-artifact@v6
+        with:
+          name: coverage-${{ matrix.plugin }}
+          path: ${{ env.PLUGINS_DIR }}/${{ matrix.plugin }}/coverage/clover.xml
+          retention-days: 3
+
+  # ===========================================================
+  # JOB 3 — 📊 SonarCloud (análisis de master + Quality Gate)
+  #   Igual que el job de ci.yml, con dos diferencias:
+  #     • 🛡️ comprueba que sonar-project.properties apunta al
+  #       proyecto de ESTE repo (hoy apunta a navdyelstore: si se
+  #       escanea así, se pisaría el panel de OTRO proyecto).
+  #     • sonar.qualitygate.wait=true → el job ESPERA el veredicto
+  #       del Quality Gate y sale en rojo si no pasa. Así ves en
+  #       este mismo run si el código está apto para producción.
+  #   Nota: el análisis de master actualiza el panel "Overview" de
+  #   SonarCloud. Eso NO toca tu servidor; es lo mismo que haría
+  #   ci.yml en un push a master.
+  # ===========================================================
+  sonarcloud:
+    name: 📊 SonarCloud
+    needs: phpunit
+    if: inputs.run_sonar
+    runs-on: ubuntu-latest
+    env:
+      SONAR_URL: https://sonarcloud.io
+    steps:
+      # fetch-depth: 0 → SonarCloud necesita el historial (código nuevo, blame)
+      - name: 📥 Checkout (historial completo)
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: 📥 Recuperar coverage (solu-admin-utils)
+        uses: actions/download-artifact@v7
+        with:
+          name: coverage-solu-admin-utils
+          path: ${{ env.PLUGINS_DIR }}/solu-admin-utils/coverage
+      - name: 📥 Recuperar coverage (solu-currencies-exchange-rate)
+        uses: actions/download-artifact@v7
+        with:
+          name: coverage-solu-currencies-exchange-rate
+          path: ${{ env.PLUGINS_DIR }}/solu-currencies-exchange-rate/coverage
+
+      # ── Diagnóstico previo (no imprime el token) ────────────
+      #   1. ¿existe el secret?  2. ¿es válido?
+      #   3. ¿projectKey es de ESTE repo?  4. ¿el token ve el proyecto?
+      - name: 🔐 Verificar token y proyecto
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_CLOUD_TOKEN }}
+          REPO_NAME: ${{ github.event.repository.name }}   # "adcomputers.com.pe"
+        run: |
+          [ -n "$SONAR_TOKEN" ] || { echo "❌ Falta el secret SONAR_CLOUD_TOKEN"; exit 1; }
+
+          grep -q '"valid":true' <<< "$(curl -s -u "$SONAR_TOKEN:" "$SONAR_URL/api/authentication/validate")" \
+            || { echo "❌ Token caducado o revocado → regenerarlo y actualizar el secret"; exit 1; }
+          echo "✅ Token válido"
+
+          KEY=$(grep -E '^[[:space:]]*sonar\.projectKey[[:space:]]*=' sonar-project.properties | head -1 | cut -d= -f2- | tr -d ' \r\t')
+          [ -n "$KEY" ] || { echo "❌ sonar.projectKey vacío o comentado en sonar-project.properties"; exit 1; }
+          echo "projectKey = $KEY"
+
+          # 🛡️ Protección: la clave debe contener el nombre del repo.
+          #    case ... *"texto"*) → "¿contiene este texto?"
+          case "$KEY" in
+            *"$REPO_NAME"*) echo "✅ El projectKey es de este repo" ;;
+            *)
+              echo "❌ sonar.projectKey ($KEY) no es de '$REPO_NAME'."
+              echo "   Escanear así sobrescribiría el panel de OTRO proyecto."
+              echo "   Crea el proyecto en SonarCloud y pon su clave en sonar-project.properties."
+              exit 1 ;;
+          esac
+
+          HTTP=$(curl -s -o /dev/null -w "%{http_code}" -u "$SONAR_TOKEN:" \
+            "$SONAR_URL/api/components/show?component=$KEY")
+          [ "$HTTP" = "200" ] || { echo "❌ HTTP $HTTP — sin acceso al proyecto $KEY"; exit 1; }
+          echo "✅ Acceso al proyecto OK"
+
+      # ── Análisis + espera del Quality Gate ─────────────────
+      #   -Dsonar.qualitygate.wait=true    → espera el resultado
+      #   -Dsonar.qualitygate.timeout=300  → máximo 5 minutos
+      - name: 📊 SonarCloud Scan + Quality Gate
+        uses: SonarSource/sonarqube-scan-action@v6
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_CLOUD_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SONAR_HOST_URL: ${{ env.SONAR_URL }}
+        with:
+          args: >
+            -Dsonar.qualitygate.wait=true
+            -Dsonar.qualitygate.timeout=300
+
+  # ===========================================================
+  # JOB 4 — 🚀 Ensayo contra el servidor de PRODUCCIÓN
+  #   Carga las vars/secrets de production y se conecta por SSH,
+  #   pero en el servidor SOLO LEE.
+  #   needs: check → si php -l falla, no se conecta a nada.
+  # ===========================================================
+  dry-run:
+    name: 🚀 Dry-run contra production
+    needs: check
+    runs-on: ubuntu-latest
+    # deployment: false → usa vars/secrets y reglas de production,
+    # pero NO crea un registro de "deployment" en GitHub.
+    environment:
+      name: production
+      deployment: false
+    env:
+      ENV_NAME: production
+      SITE_URL: ${{ vars.SITE_URL }}
+      WP_ROOT: ${{ vars.WP_ROOT }}
+    steps:
+
+      # ── 1. ¿Está configurado el environment? ───────────────
+      # Igual que deploy.yml + aviso si WP_ROOT parece de staging.
+      - name: 🧾 Verificar configuración del environment
+        env:
+          HAS_KEY: ${{ secrets.VPS_SSH_KEY != '' }}
+          HAS_HOST: ${{ secrets.VPS_HOST != '' }}
+          HAS_USER: ${{ secrets.VPS_USER != '' }}
+        run: |
+          ERR=0
+          echo "🌍 Entorno: $ENV_NAME"
+          [ -n "$SITE_URL" ]        && echo "  ✅ SITE_URL = $SITE_URL" || { echo "  ❌ Falta la variable SITE_URL"; ERR=1; }
+          [ -n "$WP_ROOT" ]         && echo "  ✅ WP_ROOT  = $WP_ROOT"  || { echo "  ❌ Falta la variable WP_ROOT"; ERR=1; }
+          [ "$HAS_HOST" = "true" ]  && echo "  ✅ VPS_HOST" || { echo "  ❌ Falta el secret VPS_HOST"; ERR=1; }
+          [ "$HAS_USER" = "true" ]  && echo "  ✅ VPS_USER" || { echo "  ❌ Falta el secret VPS_USER"; ERR=1; }
+          [ "$HAS_KEY" = "true" ]   && echo "  ✅ VPS_SSH_KEY" || { echo "  ❌ Falta el secret VPS_SSH_KEY"; ERR=1; }
+          # grep -qi → ¿contiene "staging"? (sin distinguir mayúsculas)
+          if grep -qi 'staging' <<< "$SITE_URL $WP_ROOT"; then
+            echo "  ⚠️  SITE_URL o WP_ROOT contienen 'staging': ¿copiaste los valores del otro environment?"
+          fi
+          exit $ERR
+
+      - name: 📥 Checkout
+        uses: actions/checkout@v5
+
+      # ── 2. SSH (solo escribe en el RUNNER, no en el servidor) ──
+      - name: 🔐 Configurar SSH
+        run: |
+          install -m 700 -d ~/.ssh
+          echo "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keygen -y -f ~/.ssh/deploy_key > /dev/null 2>&1 || {
+            echo "❌ VPS_SSH_KEY no es una clave privada válida."
+            echo "   Debe empezar por -----BEGIN OPENSSH PRIVATE KEY-----"
+            exit 1
+          }
+          cat > ~/.ssh/config <<EOF
+          Host vps
+            HostName ${{ secrets.VPS_HOST }}
+            User ${{ secrets.VPS_USER }}
+            IdentityFile ~/.ssh/deploy_key
+            StrictHostKeyChecking accept-new
+            ServerAliveInterval 30
+          EOF
+          chmod 600 ~/.ssh/config
+          ssh vps 'echo "✅ Conectado como $(whoami) en $(hostname)"'
+
+      # ── 3. Verificar servidor (SOLO LECTURA) ───────────────
+      # Igual que deploy.yml y además:
+      #   • ¿WP_ROOT es de verdad un WordPress? (wp-config.php, wp-includes)
+      #   • ¿cuántos backups hay ya en ~/backups/production?
+      - name: 🔍 Verificar servidor
+        run: |
+          ssh vps "WP_ROOT='$WP_ROOT' DEPLOY_DIRS='$DEPLOY_DIRS' ENV_NAME='$ENV_NAME' bash -s" <<'ENDSSH'
+            read -ra DIRS <<< "$DEPLOY_DIRS"
+            ERRORS=0
+            ok()   { echo "  ✅ $1"; }
+            warn() { echo "  ⚠️  $1"; }
+            fail() { echo "  ❌ $1"; ERRORS=$((ERRORS + 1)); }
+
+            echo "👤 $(whoami)  🏠 $HOME"
+
+            echo "── Escritura en el home (para backups y wp-cli.phar)"
+            [ -w "$HOME" ] && ok "home escribible ($(stat -c '%U:%G %a' "$HOME"))" || fail "no se puede escribir en $HOME"
+
+            echo "── WP_ROOT"
+            [ -d "$WP_ROOT" ] || fail "no existe $WP_ROOT"
+            [ -w "$WP_ROOT" ] && ok "escritura OK ($(stat -c '%U:%G %a' "$WP_ROOT"))" || fail "sin escritura en $WP_ROOT"
+            # ¿Es un WordPress? Evita desplegar en una carpeta equivocada
+            [ -f "$WP_ROOT/wp-config.php" ] && ok "wp-config.php encontrado" || fail "no hay wp-config.php en $WP_ROOT (¿ruta equivocada?)"
+            [ -d "$WP_ROOT/wp-includes" ]   && ok "wp-includes/ encontrado"  || fail "no hay wp-includes/ en $WP_ROOT"
+
+            echo "── Directorios destino"
+            for DIR in "${DIRS[@]}"; do
+              if [ -d "$WP_ROOT/$DIR" ]; then
+                [ -w "$WP_ROOT/$DIR" ] && ok "$DIR" || fail "$DIR sin escritura"
+              else
+                warn "$DIR no existe — rsync lo crearía"
+              fi
+            done
+
+            echo "── Disco"
+            USE=$(df "$WP_ROOT" | awk 'NR==2{print $5}' | tr -d '%')
+            INFO=$(df -h "$WP_ROOT" | awk 'NR==2{print "libre="$4" uso="$5}')
+            if   [ "$USE" -ge 90 ]; then fail "$INFO — CRÍTICO"
+            elif [ "$USE" -ge 75 ]; then warn "$INFO"
+            else ok "$INFO"; fi
+
+            echo "── Herramientas"
+            command -v rsync >/dev/null && ok "rsync $(rsync --version | head -1 | awk '{print $3}')" || fail "rsync no instalado"
+
+            echo "── Backups existentes (~/backups/$ENV_NAME)"
+            if [ -d "$HOME/backups/$ENV_NAME" ]; then
+              N=$(ls -d "$HOME/backups/$ENV_NAME"/[0-9]* 2>/dev/null | wc -l)
+              ok "$N backup(s); el más reciente: $(ls -dt "$HOME/backups/$ENV_NAME"/[0-9]* 2>/dev/null | head -1 | xargs -r basename)"
+            else
+              warn "aún no hay backups (el primer deploy creará la carpeta)"
+            fi
+
+            [ "$ERRORS" -eq 0 ] || { echo "❌ $ERRORS error(es) — un deploy real se cancelaría aquí"; exit 1; }
+            echo "✅ Servidor listo"
+          ENDSSH
+
+      # ── 4. Backup SIMULADO (no copia nada) ─────────────────
+      # Muestra qué carpeta de backup se crearía y cuánto ocuparía
+      # (du -sh solo MIDE). Compara con el espacio libre del home.
+      - name: 💾 Backup simulado
+        run: |
+          ssh vps "WP_ROOT='$WP_ROOT' DEPLOY_DIRS='$DEPLOY_DIRS' ENV_NAME='$ENV_NAME' bash -s" <<'ENDSSH'
+            read -ra DIRS <<< "$DEPLOY_DIRS"
+            echo "📁 Se crearía: $HOME/backups/$ENV_NAME/$(date +%Y%m%d_%H%M%S)  (NO se crea)"
+            TOTAL=0
+            for DIR in "${DIRS[@]}"; do
+              if [ -d "$WP_ROOT/$DIR" ]; then
+                # du -sk → tamaño en KB (para sumar); du -sh → legible
+                KB=$(du -sk "$WP_ROOT/$DIR" | cut -f1)
+                TOTAL=$((TOTAL + KB))
+                echo "  📦 $(basename "$DIR") — $(du -sh "$WP_ROOT/$DIR" | cut -f1)"
+              else
+                echo "  ⏭️  $(basename "$DIR") no existe (no habría nada que copiar)"
+              fi
+            done
+            # df -k "$HOME" → espacio libre en KB donde irían los backups
+            FREE=$(df -k "$HOME" | awk 'NR==2{print $4}')
+            echo "  Total a copiar: $((TOTAL / 1024)) MB — libre en el home: $((FREE / 1024)) MB"
+            [ "$FREE" -gt "$TOTAL" ] || { echo "❌ No hay espacio para el backup"; exit 1; }
+            echo "✅ El backup cabría"
+          ENDSSH
+
+      # ── 5. rsync --dry-run (qué cambiaría) ─────────────────
+      # Mismas opciones que deploy.yml +:
+      #   --dry-run (-n) → SIMULA: lista los cambios pero no copia ni borra
+      #   --checksum (-c) → compara por CONTENIDO. Sin esto, como las
+      #                    fechas del checkout son nuevas, rsync marcaría
+      #                    casi todo como "cambiado" y no verías lo real.
+      # Leyenda de --itemize-changes:
+      #   >f+++++++++  archivo NUEVO      cd+++++++++  carpeta nueva
+      #   >fc........  archivo MODIFICADO *deleting    se BORRARÍA
+      - name: 📂 rsync --dry-run (simulación)
+        run: |
+          GLOBAL_ERROR=0
+          : > /tmp/rsync-summary.txt
+          for DIR in $DEPLOY_DIRS; do
+            echo "── $DIR"
+            OUT=$(rsync -az --dry-run --checksum --delete --itemize-changes \
+              --no-times --omit-dir-times \
+              --exclude='.phpunit.cache/' \
+              --exclude='.phpunit.result.cache' \
+              --exclude='tests/' \
+              --exclude='coverage/' \
+              --exclude='phpunit.xml' \
+              --exclude='composer.lock' \
+              --exclude='README.md' \
+              --exclude='vendor/' \
+              "$LOCAL_BASE/$DIR/" "vps:$WP_ROOT/$DIR/" 2>&1) && RC=0 || RC=$?
+            echo "$OUT" | sed 's/^/    /'
+            # grep -c → cuenta líneas que cumplen el patrón
+            NEW=$(echo "$OUT" | grep -c '^>f+' || true)
+            MOD=$(echo "$OUT" | grep -cE '^>f[^+]' || true)
+            DEL=$(echo "$OUT" | grep -c '^\*deleting' || true)
+            echo "  → nuevos: $NEW  modificados: $MOD  borrados: $DEL"
+            echo "| \`$DIR\` | $NEW | $MOD | $DEL |" >> /tmp/rsync-summary.txt
+            case "$RC" in
+              0)     echo "  ✅ OK" ;;
+              23|24) echo "  ⚠️  exit $RC (no crítico)" ;;
+              *)     echo "  ❌ rsync falló (exit $RC)"; GLOBAL_ERROR=1 ;;
+            esac
+          done
+          [ "$GLOBAL_ERROR" -eq 0 ] || { echo "❌ rsync daría error en el deploy real"; exit 1; }
+          echo "✅ Simulación completa — no se copió ni borró nada"
+
+      # ── 6. Detectar servidor web, PHP y WP-CLI (SOLO LECTURA) ──
+      # Muestra qué limpieza de caché HARÍA el deploy real, sin
+      # ejecutarla. No descarga WP-CLI: solo mira si ya existe.
+      - name: ⚙️ Detectar entorno (caché que se limpiaría)
+        run: |
+          SERVER_HEADER=$(curl -sIL --max-time 20 "$SITE_URL" | tr -d '\r' \
+            | grep -iE '^(server|x-litespeed-cache):' | tr '\n' ' ' || true)
+          echo "🌐 Cabeceras: ${SERVER_HEADER:-ninguna}"
+
+          ssh vps "WP_ROOT='$WP_ROOT' SERVER_HEADER='$SERVER_HEADER' bash -s" <<'ENDSSH'
+            WP_CLI_PHAR="$HOME/wp-cli.phar"
+            if echo "$SERVER_HEADER" | grep -qiE 'litespeed'; then
+              WEB_SERVER="litespeed"
+            elif [ -d /usr/local/lsws ] || pgrep -x 'litespeed|lshttpd|openlitespeed' >/dev/null 2>&1; then
+              WEB_SERVER="litespeed"
+            elif echo "$SERVER_HEADER" | grep -qiE 'apache'; then
+              WEB_SERVER="apache"
+            elif command -v apache2 >/dev/null 2>&1 || command -v httpd >/dev/null 2>&1; then
+              WEB_SERVER="apache"
+            else
+              WEB_SERVER="desconocido"
+            fi
+            echo "🖥️  Servidor web: $WEB_SERVER"
+
+            PHP_BIN=""
+            for p in /usr/local/lsws/lsphp83/bin/php /usr/local/lsws/lsphp82/bin/php \
+                     /usr/local/lsws/lsphp81/bin/php /opt/alt/php83/usr/bin/php \
+                     /opt/alt/php82/usr/bin/php /opt/alt/php81/usr/bin/php; do
+              [ -x "$p" ] && { PHP_BIN="$p"; break; }
+            done
+            [ -n "$PHP_BIN" ] || PHP_BIN=$(command -v php || true)
+            if [ -n "$PHP_BIN" ]; then
+              echo "🐘 PHP: $PHP_BIN ($("$PHP_BIN" -r 'echo PHP_VERSION;'))"
+            else
+              echo "⚠️  PHP no encontrado"
+            fi
+
+            if [ -n "$PHP_BIN" ] && [ -f "$WP_CLI_PHAR" ]; then
+              # Comandos de solo lectura: versión y si el plugin está activo
+              wp() { "$PHP_BIN" "$WP_CLI_PHAR" --allow-root --path="$WP_ROOT" "$@"; }
+              echo "  WordPress $(wp core version 2>/dev/null || echo '?')"
+              wp plugin is-active litespeed-cache >/dev/null 2>&1 && LSC="activo" || LSC="no activo"
+              echo "  Plugin litespeed-cache: $LSC"
+            else
+              echo "ℹ️  WP-CLI no está en ~/wp-cli.phar → el deploy real lo descargaría"
+            fi
+
+            echo "── El deploy real haría:"
+            echo "  [1/4] chmod 755/644 en los directorios desplegados"
+            echo "  [2/4] wp cache flush"
+            [ "$WEB_SERVER" = "litespeed" ] \
+              && echo "  [3/4] wp litespeed-purge all + borrar litespeed/css|js" \
+              || echo "  [3/4] (se salta: servidor $WEB_SERVER)"
+            [ -d "$WP_ROOT/wp-content/cache" ] \
+              && echo "  [4/4] vaciar wp-content/cache/" \
+              || echo "  [4/4] (se salta: no hay wp-content/cache/)"
+            echo "✅ Nada de esto se ejecutó"
+          ENDSSH
+
+      # ── 7. Smoke test (solo una petición GET) ──────────────
+      # Aquí sirve para saber que SITE_URL es correcta y que el sitio
+      # responde AHORA (antes de cualquier deploy).
+      - name: 🌐 Smoke test
+        run: |
+          CODE=$(curl -s -o /dev/null -w "%{http_code}" -L --max-time 30 "$SITE_URL")
+          echo "HTTP $CODE ← $SITE_URL"
+          if [ "$CODE" -ge 500 ] || [ "$CODE" = "000" ]; then
+            echo "❌ El sitio no responde bien (antes de desplegar nada)"
+            exit 1
+          fi
+          echo "✅ El sitio responde"
+
+      # ── 8. Resumen en la página del run ────────────────────
+      # $GITHUB_STEP_SUMMARY → lo que escribas aquí aparece como
+      # tabla en la página del run (pestaña "Summary").
+      # if: always() → se escribe aunque algún paso anterior falle.
+      - name: 📝 Resumen
+        if: always()
+        run: |
+          {
+            echo "## 🧪 Dry-run de producción — $(date '+%Y-%m-%d %H:%M')"
+            echo ""
+            echo "**Nada se escribió en el servidor.** Sitio: $SITE_URL"
+            echo ""
+            if [ -s /tmp/rsync-summary.txt ]; then
+              echo "| Directorio | Nuevos | Modificados | Se borrarían |"
+              echo "|---|---:|---:|---:|"
+              cat /tmp/rsync-summary.txt
+            else
+              echo "_La simulación de rsync no llegó a ejecutarse._"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
