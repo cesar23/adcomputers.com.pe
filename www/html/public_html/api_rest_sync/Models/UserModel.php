@@ -3,6 +3,7 @@
 namespace Models;
 
 use Config\Database;
+use Config\Tables;
 use Libs\UtilHelper;
 use \PDO;
 
@@ -11,7 +12,7 @@ class UserModel extends Database
 
 
 // Table
-    private $db_table = "users_auth";
+    private $db_table = Tables::USERS;
 
     // Columns
     protected $id;
@@ -72,6 +73,16 @@ class UserModel extends Database
     }
 
 
+    /** Guarda el nuevo hash de la contrasena (migracion SHA1 -> password_hash) */
+    public function updatePasswordHash($id, string $hash): bool
+    {
+        $stmt = $this->getConnection()->prepare(
+            "UPDATE {$this->db_table} SET password = ? WHERE id = ?"
+        );
+        return $stmt->execute([$hash, $id]);
+    }
+
+
     public function updateToken($user,$token)
     {
         $fecha = new \DateTime();
@@ -79,8 +90,8 @@ class UserModel extends Database
 
         try {
 
-            $stmt =  $this->getConnection()->prepare("UPDATE {$this->db_table} SET 
-						token          = ?, 
+            $stmt =  $this->getConnection()->prepare("UPDATE {$this->db_table} SET
+						token          = ?,
 						expiration_token = ?
 				    WHERE id = ?");
 
@@ -110,8 +121,8 @@ class UserModel extends Database
 
         try {
 
-            $stmt =  $this->getConnection()->prepare("UPDATE {$this->db_table} SET 
-						token          = ?, 
+            $stmt =  $this->getConnection()->prepare("UPDATE {$this->db_table} SET
+						token          = ?,
 						expiration_token = ?
 				    WHERE token = ?");
 

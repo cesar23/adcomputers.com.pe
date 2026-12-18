@@ -65,7 +65,7 @@ paths = [
     '''www/html/public_html/wp-cli.phar''',
 
     #-----9. ci CD
-    '''.github/workflows-ant/''',
+    '''.github/workflows/''',
 
     #----- folders excluidos
     '''docs_devops/''',

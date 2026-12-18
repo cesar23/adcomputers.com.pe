@@ -100,6 +100,17 @@ function solu_currencies_exchange_init()
     }
 
     // ====================================================
+    // Validar que existan las tablas del plugin
+    // ====================================================
+    // Si faltan, se muestra un error en el admin (con botón para crearlas) y no
+    // se carga el módulo del front: los precios de WooCommerce se ven sin cambios
+    // en vez de romperse.
+    if (!solu_currencies_exchange_tables_ok()) {
+        new Solu_Currencies_Exchange_Admin();
+        return;
+    }
+
+    // ====================================================
     // Modulo del front
     // ====================================================
     Solu_Currencies_Exchange::get_instance();
@@ -127,3 +138,7 @@ register_deactivation_hook(__FILE__, 'solu_currencies_exchange_plugin_disable');
 
 // Agrega el menú de administración
 add_action('admin_menu', 'solu_currencies_exchange_add_admin_menus');
+
+// Aviso de error si faltan las tablas del plugin (y botón "Crear tablas ahora")
+add_action('admin_notices', 'solu_currencies_exchange_tables_notice');
+add_action('admin_post_' . SOLU_CURRENCIES_EXCHANGE_ACTION_CREATE_TABLES, 'solu_currencies_exchange_handle_create_tables');

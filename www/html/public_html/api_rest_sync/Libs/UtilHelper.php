@@ -72,6 +72,18 @@ class UtilHelper
 
         return self::$response;
     }
+
+    public static function error_403($valor = "Acceso denegado"){
+        self::$response['status'] = "error";
+        self::$response['application_date'] = date('Y-m-d H:i:s');
+        self::$response['error_id'] = "403";
+        self::$response['error_msg'] = $valor;
+        self::$response['result'] = array(
+        );
+
+        return self::$response;
+    }
+
     public static function encriptar($string){
         return md5($string);
     }

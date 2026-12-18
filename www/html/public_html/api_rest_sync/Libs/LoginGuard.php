@@ -2,15 +2,17 @@
 
 namespace Libs;
 
+use Config\App;
 use Config\Database;
+use Config\Tables;
 
 /**
  * Proteccion del login contra fuerza bruta + historial de accesos.
  *
- * - Cada intento (correcto o fallido) se guarda en la tabla api_login_attempts
+ * - Cada intento (correcto o fallido) se guarda en la tabla solu_async_api_login_attempts
  *   y en Logs/auth.log (sin contrasenas ni tokens).
  * - Si una IP acumula LOGIN_MAX_ATTEMPTS fallos en LOGIN_WINDOW_MINUTES,
- *   queda bloqueada LOGIN_BLOCK_HOURS horas (tabla api_ip_blocks).
+ *   queda bloqueada LOGIN_BLOCK_HOURS horas (tabla solu_async_api_ip_blocks).
  * - Las IPs de LOGIN_IP_WHITELIST se registran pero nunca se bloquean.
  */
 class LoginGuard
@@ -19,17 +21,17 @@ class LoginGuard
 
   public static function maxAttempts(): int
   {
-    return max(1, (int)($_ENV['LOGIN_MAX_ATTEMPTS'] ?? 5));
+    return max(1, (int)($_ENV['LOGIN_MAX_ATTEMPTS'] ?? App::LOGIN_MAX_ATTEMPTS));
   }
 
   public static function windowMinutes(): int
   {
-    return max(1, (int)($_ENV['LOGIN_WINDOW_MINUTES'] ?? 15));
+    return max(1, (int)($_ENV['LOGIN_WINDOW_MINUTES'] ?? App::LOGIN_WINDOW_MINUTES));
   }
 
   public static function blockHours(): int
   {
-    return max(1, (int)($_ENV['LOGIN_BLOCK_HOURS'] ?? 24));
+    return max(1, (int)($_ENV['LOGIN_BLOCK_HOURS'] ?? App::LOGIN_BLOCK_HOURS));
   }
 
   public static function isWhitelisted(string $ip): bool
@@ -46,7 +48,7 @@ class LoginGuard
       return null;
     }
     $stmt = Database::connect()->prepare(
-        'SELECT blocked_until FROM api_ip_blocks WHERE ip = ? AND blocked_until > ?'
+        'SELECT blocked_until FROM ' . Tables::IP_BLOCKS . ' WHERE ip = ? AND blocked_until > ?'
     );
     $stmt->execute([$ip, self::now()]);
     $until = $stmt->fetchColumn();
@@ -73,7 +75,7 @@ class LoginGuard
     if ($failures >= $max && !self::isWhitelisted($ip)) {
       $until = date('Y-m-d H:i:s', time() + self::blockHours() * 3600);
       $stmt = Database::connect()->prepare(
-          'INSERT INTO api_ip_blocks (ip, blocked_until, failed_count, created_at) VALUES (?, ?, ?, ?)
+          'INSERT INTO ' . Tables::IP_BLOCKS . ' (ip, blocked_until, failed_count, created_at) VALUES (?, ?, ?, ?)
                  ON DUPLICATE KEY UPDATE blocked_until = VALUES(blocked_until),
                      failed_count = VALUES(failed_count), created_at = VALUES(created_at)'
       );
@@ -117,7 +119,7 @@ class LoginGuard
     if (in_array($result, self::DB_RESULTS, true)) {
       try {
         $stmt = Database::connect()->prepare(
-            'INSERT INTO api_login_attempts (ip, username, result, user_agent, request_id, created_at)
+            'INSERT INTO ' . Tables::LOGIN_ATTEMPTS . ' (ip, username, result, user_agent, request_id, created_at)
                      VALUES (?, ?, ?, ?, ?, ?)'
         );
         $stmt->execute([$ip, $user, $result, $ua, $_SERVER['REQUEST_ID'] ?? null, self::now()]);
@@ -143,9 +145,9 @@ class LoginGuard
     $since = date('Y-m-d H:i:s', time() - self::windowMinutes() * 60);
     $in = implode(',', array_fill(0, count(self::FAIL_RESULTS), '?'));
     $stmt = Database::connect()->prepare(
-        "SELECT COUNT(*) FROM api_login_attempts
+        "SELECT COUNT(*) FROM " . Tables::LOGIN_ATTEMPTS . "
              WHERE ip = ? AND created_at >= ? AND result IN ($in)
-               AND id > COALESCE((SELECT MAX(s.id) FROM api_login_attempts s WHERE s.ip = ? AND s.result = 'success'), 0)"
+               AND id > COALESCE((SELECT MAX(s.id) FROM " . Tables::LOGIN_ATTEMPTS . " s WHERE s.ip = ? AND s.result = 'success'), 0)"
     );
     $stmt->execute(array_merge([$ip, $since], self::FAIL_RESULTS, [$ip]));
     return (int)$stmt->fetchColumn();
@@ -157,7 +159,7 @@ class LoginGuard
    */
   private static function maybeCleanup(): void
   {
-    $percent = max(0, min(100, (int)($_ENV['LOGIN_CLEANUP_PERCENT'] ?? 2)));
+    $percent = max(0, min(100, (int)($_ENV['LOGIN_CLEANUP_PERCENT'] ?? App::LOGIN_CLEANUP_PERCENT)));
     if ($percent === 0 || random_int(1, 100) > $percent) {
       return;
     }
@@ -178,13 +180,13 @@ class LoginGuard
     try {
       $db = Database::connect();
 
-      $stmt = $db->prepare('DELETE FROM api_ip_blocks WHERE blocked_until < ?');
+      $stmt = $db->prepare('DELETE FROM ' . Tables::IP_BLOCKS . ' WHERE blocked_until < ?');
       $stmt->execute([self::now()]);
       $deleted += $stmt->rowCount();
 
-      $days = max(1, (int)($_ENV['LOGIN_HISTORY_DAYS'] ?? 30));
+      $days = max(1, (int)($_ENV['LOGIN_HISTORY_DAYS'] ?? App::LOGIN_HISTORY_DAYS));
       $limitDate = date('Y-m-d H:i:s', time() - $days * 86400);
-      $stmt = $db->prepare("DELETE FROM api_login_attempts WHERE created_at < ? ORDER BY id LIMIT $batch");
+      $stmt = $db->prepare("DELETE FROM " . Tables::LOGIN_ATTEMPTS . " WHERE created_at < ? ORDER BY id LIMIT $batch");
       for ($i = 0; $i < $maxBatches; $i++) {
         $stmt->execute([$limitDate]);
         $deleted += $stmt->rowCount();
@@ -193,10 +195,10 @@ class LoginGuard
         }
       }
 
-      $maxRows = max(1000, (int)($_ENV['LOGIN_HISTORY_MAX_ROWS'] ?? 200000));
-      $cutoff = $db->query("SELECT id FROM api_login_attempts ORDER BY id DESC LIMIT 1 OFFSET $maxRows")->fetchColumn();
+      $maxRows = max(1000, (int)($_ENV['LOGIN_HISTORY_MAX_ROWS'] ?? App::LOGIN_HISTORY_MAX_ROWS));
+      $cutoff = $db->query("SELECT id FROM " . Tables::LOGIN_ATTEMPTS . " ORDER BY id DESC LIMIT 1 OFFSET $maxRows")->fetchColumn();
       if ($cutoff !== false) {
-        $stmt = $db->prepare("DELETE FROM api_login_attempts WHERE id <= ? ORDER BY id LIMIT $batch");
+        $stmt = $db->prepare("DELETE FROM " . Tables::LOGIN_ATTEMPTS . " WHERE id <= ? ORDER BY id LIMIT $batch");
         for ($i = 0; $i < $maxBatches; $i++) {
           $stmt->execute([(int)$cutoff]);
           $deleted += $stmt->rowCount();

@@ -47,6 +47,7 @@ No definas `COMPOSER_VENDOR_DIR`: `composer install` crea `vendor/` y el bootstr
 | LogUtilsTest | `solu_log` (en carpeta temporal, nunca en el sitio) |
 | EntitiesTest | `SoluCurrenciesExchange`, `SoluCurrencyAlternative` |
 | StorageFunctionsTest | JSON de monedas y moneda alternativa, `saveStorageTable` con `$wpdb` simulado |
+| TablesValidationTest | tablas faltantes: aviso de error, botón para crearlas, precios sin romperse |
 | FunctionsTest | activación/desactivación, opciones, `create_tables`, `delete_table`, galería, log en BD |
 | ThemeFunctionsTest | `getAlternativeCurrencyPrice` (PEN divide, otras multiplican, tasa 0) y `renderTablePrice` (+5 % tarjeta) |
 
@@ -76,8 +77,12 @@ verificar qué opciones se guardan o borran. `$wpdb` se simula con Mockery (`fak
 3. Nombres de funciones globales muy genéricos (`set_options`, `create_tables`,
    `delete_table`, `save_log_db_table`): cualquier otro plugin con el mismo nombre rompe el
    sitio con "Cannot redeclare". Conviene prefijarlos.
-4. `solu_currencies_exchange_woocommerce_price_format()`: si no hay moneda alternativa
-   guardada, `getStorageCurrencyAlternative()` devuelve `null` y se lee una propiedad de null.
+4. ~~`solu_currencies_exchange_woocommerce_price_format()`: si no hay moneda alternativa
+   guardada, `getStorageCurrencyAlternative()` devuelve `null` y se lee una propiedad de null.~~
+   Corregido: si no hay moneda local/alternativa válida se devuelve el precio de WooCommerce.
+5. **Tablas inexistentes**: el hook de activación solo corre al activar. Si la BD se importa
+   sin `wp_solu_currencies_exchange` / `_log`, ahora el admin muestra un aviso de error con el
+   botón "Crear tablas ahora" y el front no toca los precios (`TablesValidationTest`).
 
 ## Coverage
 Total 27.5 % de líneas. Bien cubiertos: entidades 100 %, functions.php 54/58,

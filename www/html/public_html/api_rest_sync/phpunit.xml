@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<phpunit bootstrap="Tests/bootstrap.php"
+         colors="true"
+         cacheResult="false"
+         failOnWarning="true"
+         beStrictAboutTestsThatDoNotTestAnything="true">
+    <testsuites>
+        <!-- No necesitan base de datos -->
+        <testsuite name="unit">
+            <directory>Tests/Unit</directory>
+        </testsuite>
+        <!-- Necesitan .env.testing con una base de datos exclusiva para pruebas -->
+        <testsuite name="integration">
+            <directory>Tests/Integration</directory>
+        </testsuite>
+    </testsuites>
+
+    <!-- Codigo que se mide en la cobertura -->
+    <coverage>
+        <include>
+            <directory suffix=".php">Config</directory>
+            <directory suffix=".php">Controllers</directory>
+            <directory suffix=".php">Libs</directory>
+            <directory suffix=".php">Models</directory>
+            <directory suffix=".php">Routers</directory>
+        </include>
+        <exclude>
+            <file>Libs/WpExamples.php</file>
+            <file>Libs/WpCoreExamples.php</file>
+            <file>Libs/WpPluginExamples.php</file>
+        </exclude>
+    </coverage>
+</phpunit>

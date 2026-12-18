@@ -3,6 +3,7 @@
 namespace Models;
 
 use Config\Database;
+use Config\Tables;
 use Libs\Solulog;
 use Libs\ProductHistory; // [historial] registra cambios en wp_solu_product_log_history
 use \PDO;
@@ -12,8 +13,9 @@ class ProductModel extends Database
 
 
     // Tables
-    private $db_table = "wp_posts";
-    private $db_table_2 = "wp_postmeta";
+    private $db_table = Tables::WP_POSTS;
+    private $db_table_2 = Tables::WP_POSTMETA;
+    private $db_table_lookup = Tables::WP_PRODUCT_LOOKUP;
 
 
     // Columns
@@ -60,11 +62,11 @@ inner join {$this->db_table_2} as meta
 on post.ID=meta.post_id
 where post_type='product'
 and meta.meta_key='_sku'
-and meta.meta_value='{$meta_value}' ";
+and meta.meta_value=? ";
             //$this->DB->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
             $stmt = $this->getConnection()->prepare($sqlQuery);
-            $stmt->execute();
+            $stmt->execute([$meta_value]);
             return $stmt;
 
 
@@ -111,8 +113,8 @@ and meta.meta_value='{$meta_value}' ";
 
         try {
 
-            $sqlQuery = "select  post.ID,meta.post_id,meta.meta_key,meta.meta_value from wp_posts as post
-inner join wp_postmeta as meta
+            $sqlQuery = "select  post.ID,meta.post_id,meta.meta_key,meta.meta_value from {$this->db_table} as post
+inner join {$this->db_table_2} as meta
 on post.ID=meta.post_id
 where post_type='product'
 and meta.meta_key='_sku'
@@ -151,17 +153,17 @@ and meta.meta_value !=''";
 
         try {
 
-            $sqlQuery = "select  post.ID,meta.post_id,meta.meta_key,meta.meta_value from wp_posts as post
-inner join wp_postmeta as meta
+            $sqlQuery = "select  post.ID,meta.post_id,meta.meta_key,meta.meta_value from {$this->db_table} as post
+inner join {$this->db_table_2} as meta
 on post.ID=meta.post_id
 where post_type='product'
 and meta.meta_key='_sku'
   -- Aqui pasamo el id que esta  en el sistema
-and meta.post_id ={$post_id}";
+and meta.post_id =?";
 
 
             $stmt = $this->getConnection()->prepare($sqlQuery);
-            $stmt->execute();
+            $stmt->execute([$post_id]);
             return $stmt;
         } catch (\PDOException $ex) {
             throw new \Exception($ex);
@@ -183,10 +185,10 @@ and meta.post_id ={$post_id}";
             $_stock_status=$this->getTablePostmeta('_stock_status',$id_product,$cod_prod);
             //---------------------------------------------------------------
             //1. Actualizar  numero de stock
-            $sql = "INSERT INTO wp_postmeta ( meta_value,post_id, meta_key) VALUES (?,?,'_stock')";
+            $sql = "INSERT INTO {$this->db_table_2} ( meta_value,post_id, meta_key) VALUES (?,?,'_stock')";
             if($_stock['rowCount']>0){
-                $sql = "UPDATE wp_postmeta SET  
-                        meta_value=?     
+                $sql = "UPDATE {$this->db_table_2} SET
+                        meta_value=?
                         where  meta_key='_stock' and post_id=?";
             }
 
@@ -208,7 +210,7 @@ and meta.post_id ={$post_id}";
                     "post_id" => $id_product,
                     "cod_prod" => $cod_prod,
                     "error" => true,
-                    "msg_error" => "No se pudo actualizar el stock en la tabla [wp_postmeta -> meta_key(_stock) ] para el id_product:{$id_product} con el stock:{$stock_value}",
+                    "msg_error" => "No se pudo actualizar el stock en la tabla [{$this->db_table_2} -> meta_key(_stock) ] para el id_product:{$id_product} con el stock:{$stock_value}",
                     "rows" => []
                 );
             }
@@ -223,10 +225,10 @@ and meta.post_id ={$post_id}";
 
 
 
-            $sql = "INSERT INTO wp_postmeta ( meta_value,post_id, meta_key) VALUES (?,?,'_stock_status')";
+            $sql = "INSERT INTO {$this->db_table_2} ( meta_value,post_id, meta_key) VALUES (?,?,'_stock_status')";
             if($_stock_status['rowCount']>0){
-                $sql = "UPDATE wp_postmeta SET
-                meta_value=?        
+                $sql = "UPDATE {$this->db_table_2} SET
+                meta_value=?
                 where  meta_key='_stock_status' and post_id=?";
             }
 
@@ -249,7 +251,7 @@ and meta.post_id ={$post_id}";
                     "post_id" => $id_product,
                     "cod_prod"=>$cod_prod,
                     "error" => true,
-                    "msg_error" => "No se pudo actualizar el stock en la tabla [wp_postmeta -> meta_key(_stock_status) ] para el id_product:{$id_product} con el stock:{$stock_value} ",
+                    "msg_error" => "No se pudo actualizar el stock en la tabla [{$this->db_table_2} -> meta_key(_stock_status) ] para el id_product:{$id_product} con el stock:{$stock_value} ",
                     "rows" => []
                 );
             }
@@ -257,7 +259,7 @@ and meta.post_id ={$post_id}";
             //---------------------------------------------------------------
             //3. Actualizar  el meta_lookup del  producto
 
-            $sql = "UPDATE wp_wc_product_meta_lookup SET
+            $sql = "UPDATE {$this->db_table_lookup} SET
              stock_quantity=?,
              stock_status=?
              where  product_id=?";
@@ -280,7 +282,7 @@ and meta.post_id ={$post_id}";
                     "post_id" => $id_product,
                     "cod_prod"=>$cod_prod,
                     "error" => true,
-                    "msg_error" => "No se pudo actualizar el stock en la tabla [wp_wc_product_meta_lookup] para el id_product:{$id_product}  con el stock:{$stock_value}",
+                    "msg_error" => "No se pudo actualizar el stock en la tabla [{$this->db_table_lookup}] para el id_product:{$id_product}  con el stock:{$stock_value}",
                     "rows" => []
                 );
             }
@@ -317,8 +319,8 @@ and meta.post_id ={$post_id}";
         try {
 
             //1. Actualizar  Nombre
-            $sql = "UPDATE wp_posts SET
-            post_title=?      
+            $sql = "UPDATE {$this->db_table} SET
+            post_title=?
             where   ID=?";
 
             $stmt = $this->getConnection()->prepare($sql);
@@ -360,7 +362,7 @@ and meta.post_id ={$post_id}";
 
 
             //3.1. Actualizar  precio
-            $sql = "SELECT * FROM wp_postmeta where 1=1
+            $sql = "SELECT * FROM {$this->db_table_2} where 1=1
 and  meta_key=?
 and post_id=? ";
 
@@ -402,10 +404,10 @@ and post_id=? ";
 
 
             //3.1. Actualizar  precio
-            $sql = "INSERT INTO wp_postmeta ( meta_value,post_id, meta_key) VALUES (?,?,'_price')";
+            $sql = "INSERT INTO {$this->db_table_2} ( meta_value,post_id, meta_key) VALUES (?,?,'_price')";
             if($_price['rowCount']>0){
-                $sql = "UPDATE wp_postmeta SET 
-                        meta_value=?      
+                $sql = "UPDATE {$this->db_table_2} SET
+                        meta_value=?
                         where  meta_key='_price' and post_id=?";
             }
             $stmt = $this->getConnection()->prepare($sql);
@@ -425,7 +427,7 @@ and post_id=? ";
                     "post_id" => $id_product,
                     "cod_prod" => $cod_prod,
                     "error" => true,
-                    "msg_error" => "No se pudo actualizar el precio en la tabla [wp_postmeta -> meta_key(_price) ] para el id_product:{$id_product} con el precio :{$precio_venta}",
+                    "msg_error" => "No se pudo actualizar el precio en la tabla [{$this->db_table_2} -> meta_key(_price) ] para el id_product:{$id_product} con el precio :{$precio_venta}",
                     "rows" => []
                 );
             }
@@ -433,10 +435,10 @@ and post_id=? ";
 
 
             //3.2. Actualizar  precio
-            $sql = "INSERT INTO wp_postmeta ( meta_value,post_id, meta_key) VALUES (?,?,'_regular_price')";
+            $sql = "INSERT INTO {$this->db_table_2} ( meta_value,post_id, meta_key) VALUES (?,?,'_regular_price')";
             if($_regular_price['rowCount']>0){
-                $sql = "UPDATE wp_postmeta SET 
-                        meta_value=?      
+                $sql = "UPDATE {$this->db_table_2} SET
+                        meta_value=?
                         where  meta_key='_regular_price' and post_id=?";
             }
 
@@ -458,7 +460,7 @@ and post_id=? ";
                     "post_id" => $id_product,
                     "cod_prod"=>$cod_prod,
                     "error" => true,
-                    "msg_error" => "No se pudo actualizar el precio en la tabla [wp_postmeta -> meta_key(_regular_price) ] para el id_product:{$id_product} con el precio :{$precio_venta}",
+                    "msg_error" => "No se pudo actualizar el precio en la tabla [{$this->db_table_2} -> meta_key(_regular_price) ] para el id_product:{$id_product} con el precio :{$precio_venta}",
                     "rows" => []
                 );
             }
@@ -467,7 +469,7 @@ and post_id=? ";
 
             //4. Actualizar  el meta_lookup del  producto
 
-            $sql = "UPDATE wp_wc_product_meta_lookup SET
+            $sql = "UPDATE {$this->db_table_lookup} SET
                                      min_price=?,
                                      max_price=?
              where  product_id=?";
@@ -491,7 +493,7 @@ and post_id=? ";
                     "post_id" => $id_product,
                     "cod_prod"=>$cod_prod,
                     "error" => true,
-                    "msg_error" => "No se pudo actualizar el precio en la tabla [wp_wc_product_meta_lookup] para el id_product:{$id_product} con el precio :{$precio_venta}",
+                    "msg_error" => "No se pudo actualizar el precio en la tabla [{$this->db_table_lookup}] para el id_product:{$id_product} con el precio :{$precio_venta}",
                     "rows" => []
                 );
             }

@@ -1,17 +1,29 @@
 # .github/workflows/deploy.yml
 # =============================================================
-# 🚀 CD — Despliegue a producción (VPS navdyelstore.it)
+# 🚀 CD — Despliegue a staging / producción (adcomputers.com.pe)
 # =============================================================
 #
 # ¿PARA QUÉ SIRVE?
-#   Copia tus plugins y tu tema al servidor de producción cada vez
-#   que algo entra en la rama master.
+#   Copia tus plugins y tu tema al servidor cada vez que algo entra
+#   en una rama desplegable. La rama decide el entorno de GitHub
+#   (Settings → Environments) y de él salen servidor, ruta y URL:
+#
+#     Rama     │ Environment │ Sitio
+#     ─────────┼─────────────┼──────────────────────────────────────
+#     staging  │ staging     │ https://staging.adcomputers.com.pe/
+#     master   │ production  │ https://adcomputers.com.pe/  (aún apagado)
 #
 # ¿CUÁNDO CORRE?
-#   • push a master  → ocurre al pulsar "Merge" en un PR dev → master
-#   • manual         → Actions → 🚀 Deploy WordPress a VPS → Run workflow
+#   • push a staging → al pulsar "Merge" en un PR dev → staging
+#   • manual         → Actions → 🚀 Deploy WordPress → Run workflow
+#                      (elige la rama: staging o master)
 #
-# ¿QUÉ HACE? (2 jobs, uno detrás del otro)
+# ¿QUÉ HACE? (3 jobs, uno detrás del otro)
+#
+#   JOB 0 🧭 setup ── ¿a qué entorno va esta rama?
+#     └─ calcula UNA sola vez: staging→staging, master→production.
+#        Cualquier otra rama (p. ej. un Run workflow desde dev) → error.
+#        Los demás jobs leen el resultado: needs.setup.outputs.environment
 #
 #   JOB 1 🔎 check ── ¿es seguro desplegar?
 #     ├─ 🚦 gate  → el PR que trajo este código pasó TODOS sus checks
@@ -19,12 +31,12 @@
 #     └─ php -l   → ningún archivo PHP tiene errores de sintaxis
 #
 #   JOB 2 🚀 deploy ── solo si el job 1 terminó bien
-#     1. Checkout          → descargar el código de master
+#     1. Checkout          → descargar el código de la rama
 #     2. SSH               → preparar la conexión al servidor
 #     3. Verificar         → permisos, disco y rsync en el servidor
 #     4. Backup            → copia de lo que hay ahora (para rollback)
 #     5. rsync             → subir los archivos nuevos
-#     6. Permisos y caché  → 755/644 + purgar LiteSpeed
+#     6. Permisos y caché  → 755/644 + caché (LiteSpeed o Apache)
 #     7. Smoke test        → ¿el sitio sigue respondiendo?
 #
 # ¿POR QUÉ NO HAY TESTS AQUÍ?
@@ -33,17 +45,23 @@
 #
 # EL GATE: el "freno" que GitHub Free no da en repos privados
 #   • merge de un PR con checks en rojo → deploy CANCELADO
-#   • push directo a master (sin PR)    → deploy CANCELADO
+#   • push directo a la rama (sin PR)   → deploy CANCELADO
 #   • lanzamiento manual (Run workflow) → se salta el gate
 #     (decisión consciente, p. ej. para una emergencia)
 #
-# SECRETS NECESARIOS (Settings → Secrets and variables → Actions)
-#   VPS_SSH_KEY → clave PRIVADA SSH (contenido completo del archivo)
-#   VPS_HOST    → IP o dominio del VPS
-#   VPS_USER    → usuario SSH (navdy7374, dueño del dominio)
+# CONFIGURACIÓN POR ENTORNO (Settings → Environments → staging / production)
+#   Secrets:
+#     VPS_SSH_KEY → clave PRIVADA SSH (contenido completo del archivo,
+#                   desde -----BEGIN... hasta ...END-----)
+#     VPS_HOST    → host SSH (p. ej. ssh-adcomputer.alwaysdata.net)
+#     VPS_USER    → usuario SSH
+#   Variables:
+#     SITE_URL    → URL del sitio (smoke test)
+#     WP_ROOT     → raíz de WordPress EN EL SERVIDOR
+#   ⚠ WP_ROOT de staging y de production NO pueden ser la misma carpeta.
 #
 # SI ALGO SALE MAL EN PRODUCCIÓN
-#   ssh al VPS → ~/scripts/rollback.sh last   (restaura el backup del paso 4)
+#   ssh al servidor → los backups están en ~/backups/<entorno>/AAAAMMDD_HHMMSS
 #
 # -------------------------------------------------------------
 # GLOSARIO RÁPIDO
@@ -61,20 +79,21 @@
 #              cual como script al servidor por SSH.
 # =============================================================
 
-name: 🚀 Deploy WordPress a VPS
+name: 🚀 Deploy WordPress
 
 on:
   push:
-    branches: [ otro ]
-#    branches: [ master ]
+    # De momento solo staging. Producción se activa añadiendo master:
+    #   branches: [ staging, master ]
+    branches: [ staging ]
   workflow_dispatch:
 
 # ── Concurrencia ────────────────────────────────────────────
-# Todos los deploys comparten el grupo "deploy-production".
+# Un grupo por rama: "deploy-staging", "deploy-master".
 # cancel-in-progress: false → si llega un deploy nuevo mientras otro
 # corre, el nuevo ESPERA. Nunca se corta una copia a medias.
 concurrency:
-  group: deploy-production
+  group: deploy-${{ github.ref_name }}
   cancel-in-progress: false
 
 # ── Permisos del token automático (GITHUB_TOKEN) ────────────
@@ -89,18 +108,16 @@ permissions:
   actions: read
   checks: read
 
-# ── Configuración única: la usan todos los pasos ────────────
-#   SITE_URL    → URL que se comprueba al final (smoke test)
+# ── Configuración común a staging y producción ──────────────
+#   (SITE_URL y WP_ROOT cambian por entorno: van en el job deploy,
+#    leídos de las variables del Environment)
 #   LOCAL_BASE  → raíz de WordPress DENTRO del repositorio
-#   WP_ROOT     → raíz de WordPress EN EL SERVIDOR
 #   DEPLOY_DIRS → los ÚNICOS directorios que se despliegan.
 #                 Para añadir/quitar uno, cámbialo SOLO aquí.
 #                 ">-" une las líneas en una sola separada por
 #                 espacios: "wp-content/themes/flatsome-child wp-content/..."
 env:
-  SITE_URL: https://navdyelstore.it/
   LOCAL_BASE: www/html/public_html
-  WP_ROOT: /home/navdyelstore.it/public_html
   DEPLOY_DIRS: >-
     wp-content/themes/flatsome-child
     wp-content/plugins/solu-admin-utils
@@ -112,17 +129,89 @@ env:
 jobs:
 
   # ===========================================================
+  # JOB 0 — 🧭 Elegir entorno (rama → environment)
+  # Es el ÚNICO sitio donde se decide staging / production.
+  # Para añadir una rama nueva, solo se toca el "case" de abajo.
+  #
+  # ¿Cómo pasa el dato a los otros jobs?
+  #   1. El paso escribe "environment=staging" en $GITHUB_OUTPUT
+  #      (un archivo especial que GitHub lee al terminar el paso).
+  #   2. outputs: del job lo publica como
+  #        needs.setup.outputs.environment
+  #   3. Los jobs que tienen "needs: setup" ya pueden leerlo.
+  #
+  # ⚠ OJO: aquí NO se cargan variables ni secrets.
+  #   setup solo DECIDE EL NOMBRE del entorno ("staging" o
+  #   "production"). Las vars/secrets se cargan más abajo, en la
+  #   línea "environment:" del job deploy.
+  #
+  # Recorrido completo (de la rama a las variables):
+  #   1. Rama        → push a staging (o Run workflow en master)
+  #   2. setup       → case: staging → "staging", master → "production"
+  #   3. outputs     → needs.setup.outputs.environment = "staging"
+  #   4. deploy      → environment: name: staging
+  #                    → GitHub carga vars.* y secrets.* de
+  #                      Settings → Environments → staging
+  #                    → los pasos ya pueden usar vars.SITE_URL,
+  #                      vars.WP_ROOT, secrets.VPS_HOST, etc.
+  # ===========================================================
+  setup:
+    name: 🧭 Elegir entorno
+    runs-on: ubuntu-latest
+    outputs:
+      environment: ${{ steps.env.outputs.environment }}
+    steps:
+      - name: 🧭 Rama → environment
+        id: env
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          case "$BRANCH" in
+            staging) ENVIRONMENT=staging ;;
+            master)  ENVIRONMENT=production ;;
+            *)
+              echo "❌ La rama '$BRANCH' no se despliega."
+              echo "   Solo staging (→ staging) o master (→ production)."
+              exit 1 ;;
+          esac
+          echo "🌍 $BRANCH → $ENVIRONMENT"
+          echo "environment=$ENVIRONMENT" >> "$GITHUB_OUTPUT"
+
+  # ===========================================================
   # JOB 1 — 🔎 Verificaciones previas (gate + sintaxis PHP)
   # Si cualquiera de los dos falla, el job 2 (deploy) NO se ejecuta
-  # y en producción no se toca absolutamente nada.
+  # y en el servidor no se toca absolutamente nada.
   # ===========================================================
   check:
-    name: 🔎 Verificaciones previas
+    name: 🔎 Verificaciones previas (${{ needs.setup.outputs.environment }})
+    needs: setup
     runs-on: ubuntu-latest
     steps:
+      - name: Volcar contextos
+        env:
+          GITHUB_CONTEXT: ${{ toJSON(github) }}
+          ENV_CONTEXT: ${{ toJSON(env) }}
+          VARS_CONTEXT: ${{ toJSON(vars) }}
+          JOB_CONTEXT: ${{ toJSON(job) }}
+          STEPS_CONTEXT: ${{ toJSON(steps) }}
+          RUNNER_CONTEXT: ${{ toJSON(runner) }}
+          STRATEGY_CONTEXT: ${{ toJSON(strategy) }}
+          MATRIX_CONTEXT: ${{ toJSON(matrix) }}
+          NEEDS_CONTEXT: ${{ toJSON(needs) }}
+          INPUTS_CONTEXT: ${{ toJSON(inputs) }}
+        run: |
+          echo "github:  $GITHUB_CONTEXT"
+          echo "env:     $ENV_CONTEXT"
+          echo "vars:    $VARS_CONTEXT"
+          echo "job:     $JOB_CONTEXT"
+          echo "steps:   $STEPS_CONTEXT"
+          echo "runner:  $RUNNER_CONTEXT"
+          echo "matrix:  $MATRIX_CONTEXT"
+          echo "needs:   $NEEDS_CONTEXT"
+          echo "inputs:  $INPUTS_CONTEXT"
 
       # ── 🚦 Gate: ¿el PR pasó todos sus checks? ─────────────
-      # if: solo en push a master. En lanzamiento manual se salta.
+      # if: solo en push (staging/master). En lanzamiento manual se salta.
       #
       # Idea general:
       #   Cuando mergeas un PR, GitHub crea en master un "merge commit"
@@ -141,10 +230,15 @@ jobs:
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}       # token para gh api
-          REPO: ${{ github.repository }}              # "cesar23/navdyelstore.it"
-          SHA: ${{ github.sha }}                      # merge commit en master
-          REQUIRED_WORKFLOWS: "CI|OWASP Dependency-Check"   # separados por |
-          SONAR_CHECK: "SonarCloud Code Analysis"     # nombre del check de la app
+          REPO: ${{ github.repository }}              # "cesar23/adcomputers.com.pe"
+          SHA: ${{ github.sha }}                      # merge commit en la rama
+          BRANCH: ${{ github.ref_name }}              # staging o master
+          # Workflows que deben estar en verde en el PR (separados por |).
+          # Cuando se active security.yml: "CI|OWASP Dependency-Check"
+          REQUIRED_WORKFLOWS: "CI"
+          # Check de la app SonarQubeCloud. Solo se exige si la variable
+          # de repo SONAR_ENABLED=true (vacío = no se comprueba).
+          SONAR_CHECK: ${{ vars.SONAR_ENABLED == 'true' && 'SonarCloud Code Analysis' || '' }}
         run: |
           # ─────────────────────────────────────────────────────
           # 1. ¿Qué PR generó este commit?
@@ -153,14 +247,14 @@ jobs:
           #   → lista de PRs relacionados con ese commit.
           # jq:
           #   select(.merged_at != null ...) → solo PRs YA mergeados...
-          #   ... and .base.ref == "master")  → ...hacia master
+          #   ... and .base.ref == $BRANCH)  → ...hacia ESTA rama
           #   first // empty                  → el primero, o nada si no hay
           PR=$(gh api "repos/$REPO/commits/$SHA/pulls" \
-                 --jq '[.[] | select(.merged_at != null and .base.ref == "master")] | first // empty')
+                 --jq "[.[] | select(.merged_at != null and .base.ref == \"$BRANCH\")] | first // empty")
 
           # Si no hay PR → alguien hizo push directo a master → bloquear
           if [ -z "$PR" ]; then
-            echo "❌ Este commit llegó a master SIN Pull Request (push directo)."
+            echo "❌ Este commit llegó a $BRANCH SIN Pull Request (push directo)."
             echo "   Flujo correcto: dev → PR → checks en verde → Merge."
             echo "   Emergencia: Actions → Deploy → Run workflow (salta el gate)."
             exit 1
@@ -217,11 +311,12 @@ jobs:
               fi
             done
 
-            # ── b) Quality Gate de SonarCloud ──────────────────
+            # ── b) Quality Gate de SonarCloud (si está activado) ──
             # No es un workflow nuestro: es un "check" que publica la
             # app SonarQubeCloud. Se lee con otra API:
             #   GET /repos/{repo}/commits/{sha}/check-runs
             # jq: busca el check por nombre y devuelve "status|conclusion"
+            if [ -n "$SONAR_CHECK" ]; then
             SQ=$(gh api "repos/$REPO/commits/$HEAD_SHA/check-runs?per_page=100" \
               --jq "[.check_runs[] | select(.name == \"$SONAR_CHECK\")] | first // empty | \"\(.status)|\(.conclusion)\"")
 
@@ -231,6 +326,7 @@ jobs:
             elif [ "${SQ%%|*}" != "completed" ];  then echo "  ⏳ $SONAR_CHECK: ${SQ%%|*}"; PENDING=1
             elif [ "${SQ##*|}" = "success" ];     then echo "  ✅ $SONAR_CHECK"
             else                                       echo "  ❌ $SONAR_CHECK: ${SQ##*|}"; FAILED=1
+            fi
             fi
 
             # ── c) Decidir ─────────────────────────────────────
@@ -252,7 +348,7 @@ jobs:
           exit 1
 
       # ── Descargar el código ───────────────────────────────
-      # El runner empieza vacío: hay que traer el código de master.
+      # El runner empieza vacío: hay que traer el código de la rama.
       - name: 📥 Checkout
         uses: actions/checkout@v5
 
@@ -293,18 +389,56 @@ jobs:
 
   # ===========================================================
   # JOB 2 — 🚀 Despliegue
-  # needs: check → solo corre si el gate y la sintaxis PHP están bien.
+  # needs: [setup, check] → espera a los dos y puede leer sus outputs.
+  #   Solo corre si el gate y la sintaxis PHP están bien.
   # Es un runner NUEVO: no comparte nada con el job 1, por eso vuelve
   # a hacer checkout.
   # ===========================================================
   deploy:
-    name: 🚀 Deploy a navdyelstore.it
-    needs: check
+    name: 🚀 Deploy a ${{ needs.setup.outputs.environment }}
+    needs: [setup, check]
     runs-on: ubuntu-latest
+    # environment → ESTA es la línea que carga las variables.
+    #   • name: viene de setup ("staging" o "production").
+    #   • Al ver ese nombre, GitHub abre Settings → Environments → <name>
+    #     y pone sus secrets (VPS_*) y variables (SITE_URL, WP_ROOT)
+    #     a disposición de TODOS los pasos de este job.
+    #   • Además aplica sus reglas: solo la rama permitida puede
+    #     desplegar, y en production espera la aprobación de los
+    #     "Required reviewers".
+    #   • Solo el job que tiene "environment:" ve esas vars/secrets.
+    #     Por eso el job check NO las ve (no tiene environment:) y
+    #     setup tampoco: solo pasa el nombre.
+    # url → aparece como enlace en el resumen del run.
+    environment:
+      name: ${{ needs.setup.outputs.environment }}
+      url: ${{ vars.SITE_URL }}
+    env:
+      ENV_NAME: ${{ needs.setup.outputs.environment }}
+      SITE_URL: ${{ vars.SITE_URL }}
+      WP_ROOT: ${{ vars.WP_ROOT }}
     steps:
 
+      # ── 0. ¿Está configurado el entorno? ───────────────────
+      # Falla con un mensaje claro si falta alguna variable o secret,
+      # antes de intentar conectar con el servidor.
+      - name: 🧾 Verificar configuración del entorno
+        env:
+          HAS_KEY: ${{ secrets.VPS_SSH_KEY != '' }}
+          HAS_HOST: ${{ secrets.VPS_HOST != '' }}
+          HAS_USER: ${{ secrets.VPS_USER != '' }}
+        run: |
+          ERR=0
+          echo "🌍 Entorno: $ENV_NAME"
+          [ -n "$SITE_URL" ]        && echo "  ✅ SITE_URL = $SITE_URL" || { echo "  ❌ Falta la variable SITE_URL"; ERR=1; }
+          [ -n "$WP_ROOT" ]         && echo "  ✅ WP_ROOT  = $WP_ROOT"  || { echo "  ❌ Falta la variable WP_ROOT"; ERR=1; }
+          [ "$HAS_HOST" = "true" ]  && echo "  ✅ VPS_HOST" || { echo "  ❌ Falta el secret VPS_HOST"; ERR=1; }
+          [ "$HAS_USER" = "true" ]  && echo "  ✅ VPS_USER" || { echo "  ❌ Falta el secret VPS_USER"; ERR=1; }
+          [ "$HAS_KEY" = "true" ]   && echo "  ✅ VPS_SSH_KEY" || { echo "  ❌ Falta el secret VPS_SSH_KEY"; ERR=1; }
+          exit $ERR
+
       # ── 1. Descargar el código ─────────────────────────────
-      # Trae al runner la versión de master que se va a desplegar.
+      # Trae al runner la versión de la rama que se va a desplegar.
       - name: 📥 Checkout
         uses: actions/checkout@v5
 
@@ -326,6 +460,14 @@ jobs:
           install -m 700 -d ~/.ssh
           echo "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
+          # ¿Es una clave PRIVADA? Un error típico es pegar la pública
+          # (la que empieza por "ssh-ed25519 AAAA..."). ssh-keygen -y
+          # solo funciona con una privada.
+          ssh-keygen -y -f ~/.ssh/deploy_key > /dev/null 2>&1 || {
+            echo "❌ VPS_SSH_KEY no es una clave privada válida."
+            echo "   Debe empezar por -----BEGIN OPENSSH PRIVATE KEY-----"
+            exit 1
+          }
           cat > ~/.ssh/config <<EOF
           Host vps
             HostName ${{ secrets.VPS_HOST }}
@@ -348,7 +490,8 @@ jobs:
       #                    se evalúan en el servidor, no en el runner.
       #
       # Comprueba:
-      #   • que el usuario SSH es dueño de su home
+      #   • que el usuario SSH puede escribir en su home (ahí van
+      #     los backups ~/backups/ y wp-cli.phar)
       #   • que public_html existe y se puede escribir
       #   • que cada directorio destino se puede escribir
       #     (si no existe, solo avisa: rsync lo creará)
@@ -368,9 +511,8 @@ jobs:
 
             echo "👤 $(whoami)  🏠 $HOME"
 
-            echo "── Propiedad del home"
-            # stat -c '%U' → nombre del dueño de la carpeta
-            [ "$(stat -c '%U' "$HOME")" = "$(whoami)" ] && ok "dueño correcto" || fail "el usuario no es dueño de $HOME"
+            echo "── Escritura en el home"
+            [ -w "$HOME" ] && ok "home escribible ($(stat -c '%U:%G %a' "$HOME"))" || fail "no se puede escribir en $HOME"
 
             echo "── public_html"
             # -d → existe y es carpeta   -w → se puede escribir
@@ -406,7 +548,8 @@ jobs:
 
       # ── 4. Backup de lo que hay ahora en producción ───────
       # Se ejecuta EN EL SERVIDOR.
-      # • Copia cada directorio a ~/backups/AAAAMMDD_HHMMSS/
+      # • Copia cada directorio a ~/backups/<entorno>/AAAAMMDD_HHMMSS/
+      #   (una carpeta por entorno: staging y production no se pisan)
       #   ANTES de sobrescribirlo con la versión nueva.
       # • Guarda backup_info.txt (fecha, usuario, nº de directorios),
       #   que es lo que muestra "rollback.sh list".
@@ -415,9 +558,9 @@ jobs:
       # versión anterior en segundos si el deploy rompe algo.
       - name: 💾 Backup pre-deploy
         run: |
-          ssh vps "WP_ROOT='$WP_ROOT' DEPLOY_DIRS='$DEPLOY_DIRS' bash -s" <<'ENDSSH'
+          ssh vps "WP_ROOT='$WP_ROOT' DEPLOY_DIRS='$DEPLOY_DIRS' ENV_NAME='$ENV_NAME' bash -s" <<'ENDSSH'
             read -ra DIRS <<< "$DEPLOY_DIRS"
-            BACKUP_BASE="$HOME/backups"
+            BACKUP_BASE="$HOME/backups/$ENV_NAME"
             # date +%Y%m%d_%H%M%S → p. ej. 20261125_205200
             BACKUP_DIR="$BACKUP_BASE/$(date +%Y%m%d_%H%M%S)"
             mkdir -p "$BACKUP_DIR"
@@ -430,7 +573,7 @@ jobs:
                 cp -r "$WP_ROOT/$DIR" "$BACKUP_DIR/$(basename "$DIR")"
                 echo "  ✅ $(basename "$DIR") — $(du -sh "$BACKUP_DIR/$(basename "$DIR")" | cut -f1)"
               else
-                echo "  ⚠️  $(basename "$DIR") no existe en producción (se omite)"
+                echo "  ⚠️  $(basename "$DIR") no existe en el servidor (se omite)"
               fi
             done
 
@@ -507,45 +650,81 @@ jobs:
           echo "✅ Todos los directorios sincronizados"
 
       # ── 6. Permisos y limpieza de caché ───────────────────
-      # Se ejecuta EN EL SERVIDOR.
-      # • Busca el binario de PHP (LiteSpeed, CloudLinux o sistema):
-      #   prueba rutas típicas y se queda con la primera que existe.
-      # • Descarga wp-cli.phar en ~/ si no existe (solo la 1ª vez).
-      #   wp() es una función "atajo" para no repetir PHP + phar + ruta.
-      # • [1/3] Permisos estándar de WordPress en lo desplegado:
-      #         carpetas 755 (rwxr-xr-x), archivos 644 (rw-r--r--).
-      #         find ... -exec chmod ... {} + → aplica a todos de una vez.
-      # • [2/3] Purga la caché de LiteSpeed con WP-CLI, para que los
-      #         visitantes vean los cambios al momento.
-      # • [3/3] Fallback: borra los CSS/JS combinados que LiteSpeed
-      #         guarda en disco, por si el purge no funcionó.
+      # El servidor puede ser LiteSpeed (OpenLiteSpeed/LSWS) o Apache
+      # (p. ej. alwaysdata). Por eso primero se DETECTA y luego se
+      # limpia solo lo que aplica.
+      #
+      # a) En el RUNNER: se pide la cabecera "Server" del sitio
+      #    (curl -sI). Si dice "LiteSpeed" o trae "x-litespeed-cache",
+      #    es LiteSpeed. Se pasa al servidor como SERVER_HEADER.
+      # b) En el SERVIDOR: se mira si existe /usr/local/lsws o un
+      #    proceso litespeed/lshttpd (por si un CDN oculta la cabecera).
+      #
+      #   WEB_SERVER = litespeed | apache | desconocido
+      #
+      # Pasos en el servidor:
+      #   [1/4] Permisos estándar de WordPress (dirs 755 / files 644).
+      #   [2/4] Caché de objetos de WordPress (wp cache flush) → siempre.
+      #   [3/4] LiteSpeed Cache → SOLO si el servidor es LiteSpeed:
+      #         wp litespeed-purge all + borrar wp-content/litespeed/css|js
+      #         (si el plugin no está activo, no se toca nada).
+      #   [4/4] Caché de página genérica en disco (wp-content/cache/:
+      #         WP Super Cache, W3TC, WP Fastest Cache...) → siempre
+      #         que exista.
+      #
+      # WP-CLI se descarga una vez en ~/wp-cli.phar. wp() es un atajo
+      # para no repetir PHP + phar + ruta.
       - name: ⚙️ Permisos y caché
         run: |
-          ssh vps "WP_ROOT='$WP_ROOT' DEPLOY_DIRS='$DEPLOY_DIRS' bash -s" <<'ENDSSH'
+          # a) Detección desde fuera, como un visitante
+          #    -s silencioso  -I solo cabeceras  -L sigue redirecciones
+          #    tr -d '\r' → quita el \r de fin de línea HTTP
+          SERVER_HEADER=$(curl -sIL --max-time 20 "$SITE_URL" | tr -d '\r' \
+            | grep -iE '^(server|x-litespeed-cache):' | tr '\n' ' ' || true)
+          echo "🌐 Cabeceras: ${SERVER_HEADER:-ninguna}"
+
+          ssh vps "WP_ROOT='$WP_ROOT' DEPLOY_DIRS='$DEPLOY_DIRS' SERVER_HEADER='$SERVER_HEADER' bash -s" <<'ENDSSH'
             read -ra DIRS <<< "$DEPLOY_DIRS"
             WP_CLI_PHAR="$HOME/wp-cli.phar"
 
-            # Detectar PHP: rutas típicas de LiteSpeed / CloudLinux / sistema
-            # [ -x "$p" ] → ¿existe y es ejecutable?  break → dejar de buscar
+            # ── Detectar servidor web ──────────────────────────
+            # grep -qi → busca sin distinguir mayúsculas y sin imprimir
+            if echo "$SERVER_HEADER" | grep -qiE 'litespeed'; then
+              WEB_SERVER="litespeed"
+            elif [ -d /usr/local/lsws ] || pgrep -x 'litespeed|lshttpd|openlitespeed' >/dev/null 2>&1; then
+              WEB_SERVER="litespeed"
+            elif echo "$SERVER_HEADER" | grep -qiE 'apache'; then
+              WEB_SERVER="apache"
+            elif command -v apache2 >/dev/null 2>&1 || command -v httpd >/dev/null 2>&1; then
+              WEB_SERVER="apache"
+            else
+              WEB_SERVER="desconocido"
+            fi
+            echo "🖥️  Servidor web: $WEB_SERVER"
+
+            # ── Detectar PHP ───────────────────────────────────
+            # Rutas típicas de LiteSpeed / CloudLinux; si no, el php del PATH
+            # (en alwaysdata/Apache suele ser este último).
             PHP_BIN=""
             for p in /usr/local/lsws/lsphp83/bin/php /usr/local/lsws/lsphp82/bin/php \
                      /usr/local/lsws/lsphp81/bin/php /opt/alt/php83/usr/bin/php \
-                     /opt/alt/php82/usr/bin/php /opt/alt/php81/usr/bin/php /usr/bin/php; do
+                     /opt/alt/php82/usr/bin/php /opt/alt/php81/usr/bin/php; do
               [ -x "$p" ] && { PHP_BIN="$p"; break; }
             done
-            # Si ninguna ruta sirvió, usar el "php" que haya en el PATH
             [ -n "$PHP_BIN" ] || PHP_BIN=$(command -v php || true)
             echo "🐘 PHP: ${PHP_BIN:-no encontrado}"
 
             # WP-CLI: se descarga una vez y se reutiliza en cada deploy
-            if [ ! -f "$WP_CLI_PHAR" ]; then
+            if [ -n "$PHP_BIN" ] && [ ! -f "$WP_CLI_PHAR" ]; then
               curl -sSL https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar -o "$WP_CLI_PHAR" \
                 && chmod +x "$WP_CLI_PHAR" && echo "⬇️  WP-CLI descargado"
             fi
-            # Atajo: "wp core version" = php wp-cli.phar --path=... core version
+            HAS_WP=0
+            [ -n "$PHP_BIN" ] && [ -f "$WP_CLI_PHAR" ] && HAS_WP=1
             wp() { "$PHP_BIN" "$WP_CLI_PHAR" --allow-root --path="$WP_ROOT" "$@"; }
+            [ "$HAS_WP" -eq 1 ] && echo "  WordPress $(wp core version 2>/dev/null || echo '?')"
 
-            echo "=== [1/3] Permisos (dirs 755 / files 644)"
+            echo "=== [1/4] Permisos (dirs 755 / files 644)"
             for DIR in "${DIRS[@]}"; do
               FULL="$WP_ROOT/$DIR"
               [ -d "$FULL" ] || { echo "  ⚠️  $DIR no encontrado"; continue; }
@@ -554,15 +733,34 @@ jobs:
               echo "  ✅ $DIR"
             done
 
-            echo "=== [2/3] Purge LiteSpeed"
-            if [ -n "$PHP_BIN" ] && [ -f "$WP_CLI_PHAR" ]; then
-              echo "  WordPress $(wp core version 2>/dev/null || echo '?')"
-              wp litespeed-purge all && echo "  ✅ litespeed-purge all" || echo "  ⚠️  purge falló (se aplica fallback)"
+            echo "=== [2/4] Caché de objetos de WordPress"
+            if [ "$HAS_WP" -eq 1 ]; then
+              wp cache flush >/dev/null 2>&1 && echo "  ✅ wp cache flush" || echo "  ⚠️  wp cache flush falló"
+            else
+              echo "  ⏭️  sin WP-CLI"
             fi
 
-            echo "=== [3/3] Fallback — caché en disco"
-            rm -rf "$WP_ROOT/wp-content/litespeed/css/" "$WP_ROOT/wp-content/litespeed/js/" "$WP_ROOT/wp-content/cache/" 2>/dev/null
-            echo "  ✅ litespeed/css, litespeed/js, cache/"
+            echo "=== [3/4] LiteSpeed Cache"
+            if [ "$WEB_SERVER" != "litespeed" ]; then
+              echo "  ⏭️  servidor $WEB_SERVER → no aplica"
+            elif [ "$HAS_WP" -eq 1 ] && ! wp plugin is-active litespeed-cache >/dev/null 2>&1; then
+              echo "  ⏭️  plugin litespeed-cache no activo"
+            else
+              if [ "$HAS_WP" -eq 1 ]; then
+                wp litespeed-purge all && echo "  ✅ litespeed-purge all" || echo "  ⚠️  purge falló (se aplica fallback)"
+              fi
+              # Fallback: CSS/JS combinados que el plugin guarda en disco
+              rm -rf "$WP_ROOT/wp-content/litespeed/css/" "$WP_ROOT/wp-content/litespeed/js/" 2>/dev/null
+              echo "  ✅ litespeed/css, litespeed/js"
+            fi
+
+            echo "=== [4/4] Caché de página en disco"
+            if [ -d "$WP_ROOT/wp-content/cache" ]; then
+              rm -rf "$WP_ROOT/wp-content/cache/"* 2>/dev/null
+              echo "  ✅ wp-content/cache/ vaciado"
+            else
+              echo "  ⏭️  no hay wp-content/cache/"
+            fi
           ENDSSH
 
       # ── 7. Smoke test: ¿el sitio sigue en pie? ────────────
@@ -584,7 +782,7 @@ jobs:
           echo "HTTP $CODE ← $SITE_URL"
           if [ "$CODE" -ge 500 ] || [ "$CODE" = "000" ]; then
             echo "❌ El sitio no responde bien tras el deploy"
-            echo "   Rollback: ssh al VPS → ~/scripts/rollback.sh last"
+            echo "   Rollback: ssh al servidor → ~/backups/$ENV_NAME/ (último backup)"
             exit 1
           fi
           echo "🎉 Deploy OK — $(date '+%Y-%m-%d %H:%M:%S')"

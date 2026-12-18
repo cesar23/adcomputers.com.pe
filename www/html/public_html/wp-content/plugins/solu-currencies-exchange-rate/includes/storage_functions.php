@@ -17,16 +17,22 @@ function saveStorageTable()
     global $wpdb;
     $json_file = SOLU_CURRENCIES_EXCHANGE_STORAGE_JSON;
 
+    // Sin tablas del plugin no se consulta la BD (evita errores SQL en cada
+    // petición); el aviso del admin indica cómo crearlas.
+    if (function_exists('solu_currencies_exchange_tables_ok') && !solu_currencies_exchange_tables_ok()) {
+        return array();
+    }
+
     maybe_create_file($json_file);
 
     $table_name = SOLU_CURRENCIES_EXCHANGE_TABLE;
     $results = $wpdb->get_results("
-        SELECT 
+        SELECT
             id,  currency_name, currency_description, currency_symbol, currency_code, currency_value, currency_local, currency_order
         FROM {$table_name}
         where  active=1 ", ARRAY_A);
     $data = array();
-    foreach ($results as $result) {
+    foreach ((array) $results as $result) {
         $currency = new SoluCurrenciesExchange(
             $result['id'],
             '',
@@ -77,86 +83,89 @@ function getStorageTableAll()
     return saveStorageTable();
 }
 
+/**
+ * Lee un campo de una fila, sea objeto o array.
+ *
+ * @param object|array $result La fila (objeto SoluCurrenciesExchange o array del JSON).
+ * @param string $key El nombre del campo.
+ * @return mixed El valor del campo, o null si no existe.
+ */
+function solu_currency_field($result, string $key)
+{
+    if (is_object($result)) {
+        return $result->$key ?? null;
+    }
+    return $result[$key] ?? null;
+}
 
+/**
+ * Construye un SoluCurrenciesExchange a partir de una fila (objeto o array).
+ *
+ * @param object|array $result La fila de origen.
+ * @return SoluCurrenciesExchange
+ */
+function solu_currency_from_row($result): SoluCurrenciesExchange
+{
+    return new SoluCurrenciesExchange(
+        solu_currency_field($result, 'id'),
+        solu_currency_field($result, 'user_id'),
+        solu_currency_field($result, 'username'),
+        solu_currency_field($result, 'currency_name'),
+        solu_currency_field($result, 'currency_description'),
+        solu_currency_field($result, 'currency_symbol'),
+        solu_currency_field($result, 'currency_code'),
+        solu_currency_field($result, 'currency_value'),
+        solu_currency_field($result, 'currency_local'),
+        solu_currency_field($result, 'currency_order'),
+        solu_currency_field($result, 'active'),
+        solu_currency_field($result, 'created_at'),
+        solu_currency_field($result, 'update_at')
+    );
+}
+
+/**
+ * Devuelve la primera moneda que cumpla la condición, o una vacía.
+ *
+ * @param callable $match Función que recibe una fila y devuelve true si coincide.
+ * @return SoluCurrenciesExchange
+ */
+function solu_currency_find(callable $match): SoluCurrenciesExchange
+{
+    $allResults = getStorageTableAll();
+    if (!is_array($allResults)) {
+        return new SoluCurrenciesExchange();
+    }
+    foreach ($allResults as $result) {
+        if ($match($result)) {
+            return solu_currency_from_row($result);
+        }
+    }
+    return new SoluCurrenciesExchange();
+}
 
 /**
  * Obtiene una moneda específica por su código.
  *
- * Busca en el array de monedas locales una que coincida con el código de moneda proporcionado.
- *
  * @param string $currency El código de la moneda a buscar (ej. 'USD').
- * @return SoluCurrenciesExchange Devuelve un objeto SoluCurrenciesExchange, ya sea con los datos de la moneda encontrada o vacío si no se encuentra.
+ * @return SoluCurrenciesExchange La moneda encontrada, o un objeto vacío si no existe.
  */
-function getStorageTableJsonRow($currency = 'USD'):SoluCurrenciesExchange
+function getStorageTableJsonRow($currency = 'USD'): SoluCurrenciesExchange
 {
-    $allResults = getStorageTableAll();
-    $row = new SoluCurrenciesExchange();
-
-    if (is_array($allResults)) {
-        foreach ($allResults as $result) {
-            if (is_object($result)) {
-                $currency_code = $result->currency_code;
-            } else {
-                $currency_code = $result['currency_code'];
-            }
-            if ($currency_code === $currency) {
-                $row = new SoluCurrenciesExchange(
-                    is_object($result) ? $result->id : $result['id'],
-                    is_object($result) ? $result->user_id : $result['user_id'],
-                    is_object($result) ? $result->username : $result['username'],
-                    is_object($result) ? $result->currency_name : $result['currency_name'],
-                    is_object($result) ? $result->currency_description : $result['currency_description'],
-                    is_object($result) ? $result->currency_symbol : $result['currency_symbol'],
-                    is_object($result) ? $result->currency_code : $result['currency_code'],
-                    is_object($result) ? $result->currency_value : $result['currency_value'],
-                    is_object($result) ? $result->currency_local : $result['currency_local'],
-                    is_object($result) ? $result->currency_order : $result['currency_order'],
-                    is_object($result) ? $result->active : $result['active'],
-                    is_object($result) ? $result->created_at : $result['created_at'],
-                    is_object($result) ? $result->update_at : $result['update_at']
-                );
-                break;
-            }
-        }
-    }
-
-    return $row;
+    return solu_currency_find(
+        fn($r) => solu_currency_field($r, 'currency_code') === $currency
+    );
 }
 
-function getStorageTableJsonRowLocal():SoluCurrenciesExchange
+/**
+ * Obtiene la moneda marcada como local (currency_local = '1').
+ *
+ * @return SoluCurrenciesExchange La moneda local, o un objeto vacío si no hay.
+ */
+function getStorageTableJsonRowLocal(): SoluCurrenciesExchange
 {
-    $allResults = getStorageTableAll();
-    $row = new SoluCurrenciesExchange();
-
-    if (is_array($allResults)) {
-        foreach ($allResults as $result) {
-            if (is_object($result)) {
-                $currency_local = $result->currency_local;
-            } else {
-                $currency_local = $result['currency_local'];
-            }
-            if ($currency_local === '1') {
-                $row = new SoluCurrenciesExchange(
-                    is_object($result) ? $result->id : $result['id'],
-                    is_object($result) ? $result->user_id : $result['user_id'],
-                    is_object($result) ? $result->username : $result['username'],
-                    is_object($result) ? $result->currency_name : $result['currency_name'],
-                    is_object($result) ? $result->currency_description : $result['currency_description'],
-                    is_object($result) ? $result->currency_symbol : $result['currency_symbol'],
-                    is_object($result) ? $result->currency_code : $result['currency_code'],
-                    is_object($result) ? $result->currency_value : $result['currency_value'],
-                    is_object($result) ? $result->currency_local : $result['currency_local'],
-                    is_object($result) ? $result->currency_order : $result['currency_order'],
-                    is_object($result) ? $result->active : $result['active'],
-                    is_object($result) ? $result->created_at : $result['created_at'],
-                    is_object($result) ? $result->update_at : $result['update_at']
-                );
-                break;
-            }
-        }
-    }
-
-    return $row;
+    return solu_currency_find(
+        fn($r) => solu_currency_field($r, 'currency_local') === '1'
+    );
 }
 
 
@@ -234,7 +243,7 @@ function maybe_create_file( $filepath ) {
         $file = fopen( $filepath, 'w' );
         if ( $file ) {
             fclose( $file );
-            $chmod = @chmod( $filepath, 0644 ); // Permisos para WordPress
+			$chmod = @chmod( $filepath, 0640 );
             if ( $chmod ) {
                 return true;
             } else {

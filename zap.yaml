@@ -1,6 +1,3 @@
-# version de cambios v1.0.1
-# agregado
-# tambien se agrego 2
 env:
   contexts:
   - excludePaths: []
