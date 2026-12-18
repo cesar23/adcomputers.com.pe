@@ -60,12 +60,12 @@ $woocommerce_active = in_array('woocommerce/woocommerce.php', apply_filters('act
                 <div class="feature-preview" style="background: #f8f9fa; padding: 15px; border-radius: 5px; margin-top: 15px;">
                     <h4>Vista Previa de los Filtros:</h4>
                     <div style="display: flex; gap: 10px; flex-wrap: wrap;">
-                        <select style="background: linear-gradient(135deg, #2c3e50 0%, #34495e 100%); color: white; border: 1px solid #2c3e50; border-radius: 4px; padding: 5px 10px; min-width: 160px;">
+                        <select aria-label="Vista previa: filtro Destacados"  style="background: linear-gradient(135deg, #2c3e50 0%, #34495e 100%); color: white; border: 1px solid #2c3e50; border-radius: 4px; padding: 5px 10px; min-width: 160px;">
                             <option>Destacados (todos)</option>
                             <option>Destacados: Sí</option>
                             <option>Destacados: No</option>
-                        </select>
-                        <select style="background: linear-gradient(135deg, #2c3e50 0%, #34495e 100%); color: white; border: 1px solid #2c3e50; border-radius: 4px; padding: 5px 10px; min-width: 160px;">
+                        </>
+                        <select aria-label="Vista previa: filtro Stock"  style="background: linear-gradient(135deg, #2c3e50 0%, #34495e 100%); color: white; border: 1px solid #2c3e50; border-radius: 4px; padding: 5px 10px; min-width: 160px;">
                             <option>Stock (todos)</option>
                             <option>En stock</option>
                             <option>Sin stock</option>
