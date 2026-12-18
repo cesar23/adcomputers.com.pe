@@ -91,12 +91,12 @@ require_once SOLU_CURRENCIES_EXCHANGE_PATH . 'includes/admin/class-solu-currenci
 // ====================================================
 // Función para inicializar el plugin
 // ====================================================
-function solu_currencies_exchange_init()
+function solu_currencies_exchange_init(): ?Solu_Currencies_Exchange_Admin
 {
     // Verificar si WooCommerce está activo
     if (! in_array('woocommerce/woocommerce.php', (array) apply_filters('active_plugins', get_option('active_plugins', array())))) {
         add_action('admin_notices', 'solu_currencies_exchange_admin_notice');
-        return;
+        return null;
     }
 
     // ====================================================
@@ -105,20 +105,19 @@ function solu_currencies_exchange_init()
     // Si faltan, se muestra un error en el admin (con botón para crearlas) y no
     // se carga el módulo del front: los precios de WooCommerce se ven sin cambios
     // en vez de romperse.
-    if (!solu_currencies_exchange_tables_ok()) {
-        new Solu_Currencies_Exchange_Admin();
-        return;
+    if (solu_currencies_exchange_tables_ok()) {
+        // ====================================================
+        // Modulo del front
+        // ====================================================
+        Solu_Currencies_Exchange::get_instance();
     }
 
     // ====================================================
-    // Modulo del front
+    // Modulo del Backend (siempre: si faltan tablas muestra el aviso)
     // ====================================================
-    Solu_Currencies_Exchange::get_instance();
-
-    // ====================================================
-    // Modulo del Backend
-    // ====================================================
-    $Solu_Currencies_Exchange_Admin = new Solu_Currencies_Exchange_Admin();
+    // Se devuelve la instancia en vez de crearla y descartarla
+    // (regla php:S1848 de Sonar). add_action ignora el valor devuelto.
+    return new Solu_Currencies_Exchange_Admin();
 }
 
 // ====================================================
