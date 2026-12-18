@@ -158,6 +158,63 @@ final class TablesValidationTest extends WPTestCase
     solu_currencies_exchange_handle_create_tables();
   }
 
+  /**
+   * Prepara la acción "Crear tablas ahora": permisos OK, nonce OK, create_tables()
+   * simulado y wp_safe_redirect() lanza una excepción con la URL (así la
+   * prueba no llega al exit).
+   */
+  private function prepararCrearTablas(array $tablasTrasCrear, $referer): \Mockery\MockInterface
+  {
+    $wpdb = $this->fakeWpdb();
+    $wpdb->shouldReceive('get_charset_collate')->andReturn('');
+    $wpdb->shouldReceive('query');
+    $wpdb->shouldReceive('get_col')->andReturn($tablasTrasCrear);
+    Functions\when('dbDelta')->justReturn([]);
+    Functions\when('current_user_can')->justReturn(true);
+    Functions\expect('check_admin_referer')->once()->with('solu_currencies_exchange_create_tables');
+    Functions\when('wp_get_referer')->justReturn($referer);
+    Functions\when('add_query_arg')->alias(fn($key, $value, $url) => $url . '?' . $key . '=' . $value);
+    Functions\when('wp_safe_redirect')->alias(function ($url) {
+      throw new \RuntimeException('redirect ' . $url);
+    });
+    return $wpdb;
+  }
+
+  public function test_crear_tablas_ok_borra_el_json_y_vuelve_con_created(): void
+  {
+    $this->prepararCrearTablas(
+      ['wp_solu_currencies_exchange', 'wp_solu_currencies_exchange_log'],
+      'http://localhost/wp-admin/admin.php?page=x'
+    );
+    @mkdir(dirname(SOLU_CURRENCIES_EXCHANGE_STORAGE_JSON), 0777, true);
+    file_put_contents(SOLU_CURRENCIES_EXCHANGE_STORAGE_JSON, '[]');
+
+    try {
+      solu_currencies_exchange_handle_create_tables();
+      $this->fail('Debía redirigir');
+    } catch (\RuntimeException $e) {
+      $this->assertSame('redirect http://localhost/wp-admin/admin.php?page=x?solu_currencies_tables=created', $e->getMessage());
+    }
+    $this->assertFileDoesNotExist(SOLU_CURRENCIES_EXCHANGE_STORAGE_JSON, 'El JSON de cache se regenera desde la tabla nueva');
+  }
+
+  public function test_crear_tablas_fallido_registra_error_y_vuelve_con_error(): void
+  {
+    $this->prepararCrearTablas([], false);
+
+    try {
+      solu_currencies_exchange_handle_create_tables();
+      $this->fail('Debía redirigir');
+    } catch (\RuntimeException $e) {
+      // Sin referer vuelve a la página del plugin
+      $this->assertSame(
+        'redirect http://localhost/wp-admin/admin.php?page=solu-currencies-exchange?solu_currencies_tables=error',
+        $e->getMessage()
+      );
+    }
+    $this->assertStringContainsString('No se pudieron crear las tablas del plugin', $this->logContent());
+  }
+
   // ---------------------------------------------------------------
   // Front: sin tablas no se consulta la BD y los precios no se rompen
   // ---------------------------------------------------------------
