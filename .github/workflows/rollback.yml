@@ -1,0 +1,162 @@
+# .github/workflows/rollback.yml
+# =============================================================
+# ⏪ Rollback — restaurar un backup en staging o producción
+# =============================================================
+#
+# ¿PARA QUÉ SIRVE?
+#   Si un deploy deja el sitio mal, devuelve los directorios
+#   desplegables al estado del backup que deploy.yml guardó justo
+#   antes de copiar (~/backups/<entorno>/AAAAMMDD_HHMMSS).
+#
+# ¿CÓMO SE USA?
+#   Actions → ⏪ Rollback → Run workflow
+#     • Entorno → staging | production   (desplegable)
+#     • Acción  → list (solo mirar) | restore (restaurar)
+#     • Backup  → last (el más reciente) o un nombre exacto,
+#                 p. ej. 20261219_043000 o pre-rollback_20261219_050000
+#   Consejo: primero "list" para ver los nombres, luego "restore".
+#
+# ¿QUÉ HACE?
+#   1. Carga secrets/variables del Environment elegido (production
+#      pide aprobación si tiene "Required reviewers").
+#   2. Conecta por SSH y ejecuta .github/scripts/rollback.sh en el
+#      servidor (el mismo script que puedes correr a mano por SSH).
+#      El script guarda antes el estado actual (pre-rollback_*),
+#      así que un rollback también se puede deshacer.
+#   3. Smoke test: ¿el sitio responde?
+#
+# El rollback restaura ARCHIVOS (tema hijo, plugins solu-*,
+# soluciones-tools). NO toca la base de datos.
+#
+# Después de un rollback, arregla el problema en dev y vuelve a
+# desplegar por el flujo normal (dev → staging → master). Si no,
+# el siguiente deploy volverá a subir el código roto.
+# =============================================================
+
+name: ⏪ Rollback
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Entorno a restaurar'
+        type: choice
+        options: [ staging, production ]
+        default: staging
+      action:
+        description: 'list = ver backups · restore = restaurar'
+        type: choice
+        options: [ list, restore ]
+        default: list
+      backup:
+        description: 'Backup: last o AAAAMMDD_HHMMSS (o pre-rollback_AAAAMMDD_HHMMSS)'
+        type: string
+        default: last
+
+# Comparte el candado con deploy.yml (deploy-staging / deploy-master):
+# un rollback nunca corre a la vez que un deploy del mismo entorno.
+concurrency:
+  group: deploy-${{ inputs.environment == 'production' && 'master' || 'staging' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  rollback:
+    name: ⏪ ${{ inputs.action }} · ${{ inputs.environment }} · ${{ inputs.backup }}
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ inputs.environment }}
+      url: ${{ vars.SITE_URL }}
+    env:
+      ENV_NAME: ${{ inputs.environment }}
+      ACTION: ${{ inputs.action }}
+      BACKUP: ${{ inputs.backup }}
+      SITE_URL: ${{ vars.SITE_URL }}
+      WP_ROOT: ${{ vars.WP_ROOT }}
+      # Igual que DEPLOY_DIRS en deploy.yml
+      DEPLOY_DIRS: >-
+        wp-content/themes/flatsome-child
+        wp-content/plugins/solu-admin-utils
+        wp-content/plugins/solu-product-log-history
+        wp-content/plugins/solu-currencies-exchange-rate
+        wp-content/plugins/solu-generate-html
+        soluciones-tools
+    steps:
+
+      # ── 0. Validar lo que se escribió en "Backup" ─────────
+      # Solo last, AAAAMMDD_HHMMSS o pre-rollback_AAAAMMDD_HHMMSS.
+      # Evita que un texto raro llegue al servidor.
+      - name: 🧾 Validar entrada y configuración
+        env:
+          HAS_KEY: ${{ secrets.VPS_SSH_KEY != '' }}
+          HAS_HOST: ${{ secrets.VPS_HOST != '' }}
+          HAS_USER: ${{ secrets.VPS_USER != '' }}
+        run: |
+          ERR=0
+          if [ "$ACTION" = "restore" ] && ! [[ "$BACKUP" =~ ^(last|(pre-rollback_)?[0-9]{8}_[0-9]{6})$ ]]; then
+            echo "❌ Backup no válido: '$BACKUP' (usa last o AAAAMMDD_HHMMSS)"; ERR=1
+          fi
+          [ -n "$WP_ROOT" ]        || { echo "❌ Falta la variable WP_ROOT"; ERR=1; }
+          [ -n "$SITE_URL" ]       || { echo "❌ Falta la variable SITE_URL"; ERR=1; }
+          [ "$HAS_HOST" = "true" ] || { echo "❌ Falta el secret VPS_HOST"; ERR=1; }
+          [ "$HAS_USER" = "true" ] || { echo "❌ Falta el secret VPS_USER"; ERR=1; }
+          [ "$HAS_KEY" = "true" ]  || { echo "❌ Falta el secret VPS_SSH_KEY"; ERR=1; }
+          echo "🌍 $ENV_NAME · $ACTION · $BACKUP · $WP_ROOT"
+          exit $ERR
+
+      # ── 1. Traer el script rollback.sh ────────────────────
+      - name: 📥 Checkout
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github/scripts
+
+      # ── 2. SSH (igual que deploy.yml) ─────────────────────
+      - name: 🔐 Configurar SSH
+        run: |
+          install -m 700 -d ~/.ssh
+          echo "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keygen -y -f ~/.ssh/deploy_key > /dev/null 2>&1 || {
+            echo "❌ VPS_SSH_KEY no es una clave privada válida."; exit 1; }
+          cat > ~/.ssh/config <<EOF
+          Host vps
+            HostName ${{ secrets.VPS_HOST }}
+            User ${{ secrets.VPS_USER }}
+            IdentityFile ~/.ssh/deploy_key
+            StrictHostKeyChecking accept-new
+            ServerAliveInterval 30
+          EOF
+          chmod 600 ~/.ssh/config
+          ssh vps 'echo "✅ Conectado como $(whoami) en $(hostname)"'
+
+      # ── 3. Ejecutar rollback.sh EN EL SERVIDOR ────────────
+      # "bash -s -- args" → el servidor ejecuta el script que le llega
+      # por la entrada estándar, con esos argumentos. No hace falta
+      # que el script esté instalado en el servidor.
+      # -y → sin pregunta de confirmación (la aprobación del
+      #      Environment hace ese papel).
+      - name: ⏪ ${{ inputs.action == 'list' && 'Listar backups' || 'Restaurar backup' }}
+        run: |
+          if [ "$ACTION" = "list" ]; then
+            ssh vps "bash -s -- '$ENV_NAME' list" < .github/scripts/rollback.sh
+          else
+            ssh vps "WP_ROOT='$WP_ROOT' DEPLOY_DIRS='$DEPLOY_DIRS' GITHUB_ACTIONS=true bash -s -- '$ENV_NAME' '$BACKUP' -y" \
+              < .github/scripts/rollback.sh
+          fi
+
+      # ── 4. Smoke test (solo si se restauró algo) ──────────
+      - name: 🌐 Smoke test
+        if: inputs.action == 'restore'
+        run: |
+          sleep 5
+          CODE=$(curl -s -o /dev/null -w "%{http_code}" -L --max-time 30 "$SITE_URL")
+          echo "HTTP $CODE ← $SITE_URL"
+          if [ "$CODE" -ge 500 ] || [ "$CODE" = "000" ]; then
+            echo "❌ El sitio sigue sin responder bien tras el rollback."
+            echo "   El fallo puede no venir de los archivos (base de datos, PHP, servidor)."
+            echo "   Revisa: ssh al servidor → tail -n 50 $WP_ROOT/wp-content/debug.log"
+            exit 1
+          fi
+          echo "✅ Rollback OK — $(date '+%Y-%m-%d %H:%M:%S')"

@@ -62,7 +62,9 @@
 #   ⚠ WP_ROOT de staging y de production NO pueden ser la misma carpeta.
 #
 # SI ALGO SALE MAL EN PRODUCCIÓN
-#   ssh al servidor → los backups están en ~/backups/<entorno>/AAAAMMDD_HHMMSS
+#   Actions → ⏪ Rollback → entorno + "restore" + "last"   (rollback.yml)
+#   o por SSH: ~/scripts/rollback.sh <entorno> last
+#   Los backups están en ~/backups/<entorno>/AAAAMMDD_HHMMSS
 #
 # -------------------------------------------------------------
 # GLOSARIO RÁPIDO
@@ -780,7 +782,8 @@ jobs:
       # Resultado:
       #   • 2xx/3xx/4xx → el sitio responde → deploy OK
       #   • 5xx o 000 (sin respuesta) → algo se rompió → el job falla
-      # Si falla: ssh al VPS → ~/scripts/rollback.sh last
+      # Si falla: Actions → ⏪ Rollback (rollback.yml), o por SSH
+      #           ~/scripts/rollback.sh <entorno> last
       - name: 🌐 Smoke test
         run: |
           sleep 5
@@ -788,7 +791,10 @@ jobs:
           echo "HTTP $CODE ← $SITE_URL"
           if [ "$CODE" -ge 500 ] || [ "$CODE" = "000" ]; then
             echo "❌ El sitio no responde bien tras el deploy"
-            echo "   Rollback: ssh al servidor → ~/backups/$ENV_NAME/ (último backup)"
+            echo "   Restaurar el backup de este deploy:"
+            echo "     • GitHub: Actions → ⏪ Rollback → Entorno: $ENV_NAME · Acción: restore · Backup: last"
+            echo "     • SSH:    ~/scripts/rollback.sh $ENV_NAME last"
+            echo "::error title=Smoke test fallido::$SITE_URL respondió HTTP $CODE. Ejecuta el workflow ⏪ Rollback ($ENV_NAME, restore, last)."
             exit 1
           fi
           echo "🎉 Deploy OK — $(date '+%Y-%m-%d %H:%M:%S')"
