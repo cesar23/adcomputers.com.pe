@@ -2,7 +2,7 @@
 // Template: lista de registros de la tabla SOLU_CURRENCIES_EXCHANGE_TABLE
 ?>
 <div class="wrap">
-    <h1 class="wp-heading-inline">Lista de Monedas</h1>
+    <h1 class="wp-heading-inline">Lista de Monedas - <?php echo SOLU_CURRENCIES_EXCHANGE_VERSION?></h1>
     <a href="?page=solu-currencies-exchange&action=create" class="page-title-action">Agregar Nueva Moneda</a>
     <hr class="wp-header-end">
     <table class="wp-list-table widefat fixed striped">

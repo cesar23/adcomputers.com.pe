@@ -8,7 +8,7 @@ if (!defined('ABSPATH')) {
 /**
  * Plugin Name: Solu Currencies Exchange
  * Description:  Manejo de monedas para Woocomerce, y flatsome
- * Version: 2.3.0
+ * Version: 2.4.0
  * Author: César Auris [perucaos@gmail.com]
  * Author URI: https://solucionessystem.com
  * Requires at least: 6.7
@@ -25,7 +25,7 @@ global $wpdb;
 // Nombre del plugin
 define('SOLU_CURRENCIES_EXCHANGE_NAME_PLUGIN', 'solu_currencies_exchange');
 // Versión del plugin
-define('SOLU_CURRENCIES_EXCHANGE_VERSION', '2.3.0');
+define('SOLU_CURRENCIES_EXCHANGE_VERSION', '2.4.0');
 // Ruta del directorio del plugin
 define('SOLU_CURRENCIES_EXCHANGE_PATH', plugin_dir_path(__FILE__));
 // URL del directorio del plugin
