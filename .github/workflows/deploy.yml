@@ -11,10 +11,11 @@
 #     Rama     │ Environment │ Sitio
 #     ─────────┼─────────────┼──────────────────────────────────────
 #     staging  │ staging     │ https://staging.adcomputers.com.pe/
-#     master   │ production  │ https://adcomputers.com.pe/  (aún apagado)
+#     master   │ production  │ https://adcomputers.com.pe/
 #
 # ¿CUÁNDO CORRE?
 #   • push a staging → al pulsar "Merge" en un PR dev → staging
+#   • push a master  → al pulsar "Merge" en un PR staging → master
 #   • manual         → Actions → 🚀 Deploy WordPress → Run workflow
 #                      (elige la rama: staging o master)
 #
@@ -83,9 +84,9 @@ name: 🚀 Deploy WordPress
 
 on:
   push:
-    # De momento solo staging. Producción se activa añadiendo master:
-    #   branches: [ staging, master ]
-    branches: [ staging ]
+    # staging → environment staging | master → environment production
+    # (production pide aprobación si tiene "Required reviewers")
+    branches: [ staging, master ]
   workflow_dispatch:
 
 # ── Concurrencia ────────────────────────────────────────────
@@ -610,7 +611,8 @@ jobs:
       #                         (evita errores de permisos en el VPS)
       #   --exclude=...       → NO sube archivos de desarrollo:
       #                         tests, coverage, config de phpunit,
-      #                         composer.lock, README y vendor/
+      #                         composer.json/lock, *.md, .envrc,
+      #                         test_clean_html.php y vendor/
       #                         (vendor/ solo se usa en el CI para phpunit;
       #                          los plugins solu-* no lo necesitan en producción)
       # La "/" final en origen y destino → copia el CONTENIDO de la carpeta.
@@ -635,8 +637,12 @@ jobs:
               --exclude='tests/' \
               --exclude='coverage/' \
               --exclude='phpunit.xml' \
+              --exclude='phpunit.xml.dist' \
+              --exclude='composer.json' \
               --exclude='composer.lock' \
-              --exclude='README.md' \
+              --exclude='*.md' \
+              --exclude='.envrc' \
+              --exclude='test_clean_html.php' \
               --exclude='vendor/' \
               "$LOCAL_BASE/$DIR/" "vps:$WP_ROOT/$DIR/" \
               && RC=0 || RC=$?

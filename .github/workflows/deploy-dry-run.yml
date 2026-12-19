@@ -504,8 +504,12 @@ jobs:
               --exclude='tests/' \
               --exclude='coverage/' \
               --exclude='phpunit.xml' \
+              --exclude='phpunit.xml.dist' \
+              --exclude='composer.json' \
               --exclude='composer.lock' \
-              --exclude='README.md' \
+              --exclude='*.md' \
+              --exclude='.envrc' \
+              --exclude='test_clean_html.php' \
               --exclude='vendor/' \
               "$LOCAL_BASE/$DIR/" "vps:$WP_ROOT/$DIR/" 2>&1) && RC=0 || RC=$?
             echo "$OUT" | sed 's/^/    /'
