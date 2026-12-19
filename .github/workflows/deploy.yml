@@ -84,8 +84,8 @@ name: 🚀 Deploy WordPress
 on:
   push:
     # De momento solo staging. Producción se activa añadiendo master:
-    #   branches: [ staging, master ]
-    branches: [ staging ]
+    branches: [ staging, master ]
+    #branches: [ staging ]
   workflow_dispatch:
 
 # ── Concurrencia ────────────────────────────────────────────

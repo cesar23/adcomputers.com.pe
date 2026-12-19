@@ -3,6 +3,12 @@
 > **Guía de referencia** para el flujo de trabajo Git con tres ramas: `dev`, `staging` y `master`.
 > Proyecto: WordPress + WooCommerce (tema Flatsome) dockerizado con OpenLiteSpeed + MariaDB + phpMyAdmin.
 > Repo: https://github.com/cesar23/adcomputers.com.pe
+>
+> Documentos relacionados (en la raíz del repo):
+> [DOC_git_deploy_fast.md](DOC_git_deploy_fast.md) (chuleta) ·
+> [DOC_gitPullRequestTutorial.md](DOC_gitPullRequestTutorial.md) (PRs) ·
+> [DOC_comands_devops_deploy.md](DOC_comands_devops_deploy.md) (pruebas locales) ·
+> [DOC_SonarCloud_en_local.md](DOC_SonarCloud_en_local.md) (Sonar)
 
 ---
 
@@ -91,6 +97,10 @@ En **Settings → Branches → Add branch ruleset** (o *Branch protection rules*
 | `staging` | Require a pull request · Require status checks · Block force pushes |
 | `dev` | Sin protección (push directo permitido) |
 
+> ⚠️ En un **repo privado con cuenta gratuita**, GitHub muestra las reglas pero **no las aplica**
+> (hace falta GitHub Team). Aquí se usa **disciplina manual**: nunca push directo a `master` ni a
+> `staging`, solo PR. El gate de `deploy.yml` hace de segunda barrera.
+
 ---
 
 ## 🔄 Flujo de trabajo diario
@@ -111,8 +121,9 @@ git pull origin dev
 git status
 git diff
 npm run lint                     # lint JS (ESLint)
-# tests PHP del plugin que tocaste:
-# cd www/html/public_html/wp-content/plugins/<plugin> && composer test
+bash sonar-local.sh cov          # tests + coverage de los plugins (PCOV, vendor en ~/.vendors)
+# Si tocaste un workflow:
+docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:latest -color
 
 # 4. Añadir y commitear (mejor por ruta que "git add .")
 git add www/html/public_html/wp-content/plugins/solu-admin-utils/
@@ -134,7 +145,7 @@ Desde GitHub (recomendado):
 2. `base: staging` ← `compare: dev`
 3. Título tipo `release: staging AAAA-MM-DD` y lista de cambios.
 4. Esperar a que pase el CI (gitleaks + lint + tests) → **Merge**.
-5. Desplegar `staging` en el servidor de pre-producción y probar: tienda, checkout, tipo de cambio, plugins `solu-*`, admin.
+5. El merge lanza `deploy.yml` (push a `staging`) y despliega en pre-producción. Probar: tienda, checkout, tipo de cambio, plugins `solu-*`, admin.
 
 Equivalente por terminal (solo si no usas PR):
 
@@ -150,9 +161,11 @@ git push origin staging
 Solo cuando staging está probado y estable:
 
 1. **New pull request** → `base: master` ← `compare: staging`
-2. Esperar CI en verde → **Merge**.
-3. Deploy a producción.
-4. (Opcional) Etiquetar la versión:
+2. Esperar CI en verde **y** el check **SonarCloud Code Analysis** (Quality Gate) → **Merge** (sin `[skip ci]`).
+3. Deploy a producción (si `deploy.yml` pide aprobación: **Review deployments → Approve**).
+   Hoy `deploy.yml` solo corre en push a `staging`; producción se activa añadiendo `master` a `branches`.
+4. Lanzar el **dry-run** en `master` (ver sección *Comprobaciones después de un merge*).
+5. (Opcional) Etiquetar la versión:
 
 ```bash
 git checkout master
@@ -209,15 +222,46 @@ git push origin --delete feature/nombre-descriptivo
 
 ## 🛡️ CI en los Pull Requests
 
-En los PR hacia `staging` y `master` deben ejecutarse (GitHub Actions):
+Workflows en `.github/workflows/`:
 
-| Check | Qué hace |
-|-------|----------|
-| **gitleaks** | Busca credenciales/secretos en los commits (config: `.gitleaks.toml`, `.gitleaksignore`) |
-| **lint** | `npm ci && npm run lint` (ESLint 9, rutas en `MIS_RUTAS` de `eslint.config.mjs`) |
-| **tests** | `composer install && composer test` en cada plugin `solu-*` con tests (PHPUnit 11 + Brain Monkey) |
+| Workflow | Cuándo corre | Qué hace |
+|---|---|---|
+| `ci.yml` | push a `dev`/`staging`/`master` y PR | 🔑 Gitleaks · 🧹 ESLint · 🧪 PHPUnit (matrix: `solu-admin-utils` y `solu-currencies-exchange-rate`, PHP 8.3 + PCOV) · 📊 SonarCloud (solo PR y `master`, si `SONAR_ENABLED=true`) |
+| `deploy.yml` | push a `staging` (y manual) | Gate (checks del PR en verde + "SonarCloud Code Analysis") → `php -l` → rsync de `DEPLOY_DIRS` → permisos/caché → smoke test |
+| `deploy-dry-run.yml` | manual, **solo en `master`** | Ensayo de producción sin escribir: gate simulado, `php -l`, `rsync --dry-run` y, si marcas `run_sonar`, PHPUnit + SonarCloud esperando el Quality Gate |
+| `security.yml` | push a `dev`, PR | OWASP Dependency-Check (falla con CVSS ≥ 7) |
+
+En el PR aparecen **dos checks de Sonar**: `CI / 📊 SonarCloud` (el análisis se subió) y
+**`SonarCloud Code Analysis`** (el Quality Gate, el que importa).
 
 Si un check falla, se arregla en `dev` (o en la rama del PR) y se vuelve a subir; el PR se actualiza solo.
+
+---
+
+## ⏭️ `[skip ci]` y llevar un solo archivo a `master`
+
+- Si el mensaje de un commit (o del merge commit) contiene `[skip ci]`, GitHub **no lanza** los
+  workflows de `push`. Úsalo solo para cambios que no deben desplegar (un workflow, un `.properties`).
+  **Nunca** en el merge `staging → master` normal.
+- Para llevar **un solo archivo** a `master` sin arrastrar todo `dev`: rama desde `origin/master`,
+  `git checkout origin/dev -- <archivo>`, commit con `[skip ci]`, PR a `master` (1 archivo en
+  *Files changed*) y después sincronizar `dev`. Comandos en [DOC_git_deploy_fast.md](DOC_git_deploy_fast.md).
+
+---
+
+## 🔍 Comprobaciones después de un merge
+
+```bash
+git fetch origin
+git log --oneline -1 origin/master              # ¿llegó el merge?
+git log --oneline origin/master..origin/dev     # vacío = no falta nada por pasar
+git show origin/master:<ruta/archivo> | sed -n '100,115p'   # ¿el cambio está de verdad en master?
+```
+
+- En el log del dry-run / SonarCloud, la línea **`SCM revision ID '<hash>'`** dice qué commit se
+  analizó. Si no coincide con `origin/master`, el run se lanzó antes del merge: relánzalo.
+- Quality Gate de master desde la terminal: `bash sonar-local.sh check` (ver
+  [DOC_SonarCloud_en_local.md](DOC_SonarCloud_en_local.md)).
 
 ---
 
@@ -231,7 +275,7 @@ Si un check falla, se arregla en `dev` (o en la rama del PR) y se vuelve a subir
 | `style:` | CSS / estilos visuales | `style: ajustar checkout en flatsome-child` |
 | `refactor:` | Refactorizar código | `refactor: limpiar back-end-gestor.js` |
 | `test:` | Tests | `test: cubrir StringUtils::generateSlug` |
-| `docs:` | Documentación | `docs: actualizar gitWorkFlow.md` |
+| `docs:` | Documentación | `docs: actualizar DOC_gitWorkFlow.md` |
 | `ci:` | Pipelines / GitHub Actions | `ci: añadir gitleaks al workflow` |
 | `release:` | PR de promoción | `release: staging 2026-12-14` |
 | `hotfix:` | Fix urgente en producción | `hotfix: corregir error fatal en checkout` |
@@ -371,4 +415,4 @@ git fetch origin --prune         # limpiar ramas remotas borradas
 
 ---
 
-*Última actualización: 2026-12-14 — adaptado para adcomputers.com.pe (dev / staging / master)*
+*Última actualización: 2026-12-18 — CI/deploy actuales, `[skip ci]`, dry-run y comprobaciones (adcomputers.com.pe)*
