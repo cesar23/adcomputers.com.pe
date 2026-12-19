@@ -11,10 +11,11 @@
 #     Rama     │ Environment │ Sitio
 #     ─────────┼─────────────┼──────────────────────────────────────
 #     staging  │ staging     │ https://staging.adcomputers.com.pe/
-#     master   │ production  │ https://adcomputers.com.pe/  (aún apagado)
+#     master   │ production  │ https://adcomputers.com.pe/
 #
 # ¿CUÁNDO CORRE?
 #   • push a staging → al pulsar "Merge" en un PR dev → staging
+#   • push a master  → al pulsar "Merge" en un PR staging → master
 #   • manual         → Actions → 🚀 Deploy WordPress → Run workflow
 #                      (elige la rama: staging o master)
 #
@@ -61,7 +62,9 @@
 #   ⚠ WP_ROOT de staging y de production NO pueden ser la misma carpeta.
 #
 # SI ALGO SALE MAL EN PRODUCCIÓN
-#   ssh al servidor → los backups están en ~/backups/<entorno>/AAAAMMDD_HHMMSS
+#   Actions → ⏪ Rollback → entorno + "restore" + "last"   (rollback.yml)
+#   o por SSH: ~/scripts/rollback.sh <entorno> last
+#   Los backups están en ~/backups/<entorno>/AAAAMMDD_HHMMSS
 #
 # -------------------------------------------------------------
 # GLOSARIO RÁPIDO
@@ -83,9 +86,9 @@ name: 🚀 Deploy WordPress
 
 on:
   push:
-    # De momento solo staging. Producción se activa añadiendo master:
+    # staging → environment staging | master → environment production
+    # (production pide aprobación si tiene "Required reviewers")
     branches: [ staging, master ]
-    #branches: [ staging ]
   workflow_dispatch:
 
 # ── Concurrencia ────────────────────────────────────────────
@@ -610,7 +613,8 @@ jobs:
       #                         (evita errores de permisos en el VPS)
       #   --exclude=...       → NO sube archivos de desarrollo:
       #                         tests, coverage, config de phpunit,
-      #                         composer.lock, README y vendor/
+      #                         composer.json/lock, *.md, .envrc,
+      #                         test_clean_html.php y vendor/
       #                         (vendor/ solo se usa en el CI para phpunit;
       #                          los plugins solu-* no lo necesitan en producción)
       # La "/" final en origen y destino → copia el CONTENIDO de la carpeta.
@@ -635,8 +639,12 @@ jobs:
               --exclude='tests/' \
               --exclude='coverage/' \
               --exclude='phpunit.xml' \
+              --exclude='phpunit.xml.dist' \
+              --exclude='composer.json' \
               --exclude='composer.lock' \
-              --exclude='README.md' \
+              --exclude='*.md' \
+              --exclude='.envrc' \
+              --exclude='test_clean_html.php' \
               --exclude='vendor/' \
               "$LOCAL_BASE/$DIR/" "vps:$WP_ROOT/$DIR/" \
               && RC=0 || RC=$?
@@ -774,7 +782,8 @@ jobs:
       # Resultado:
       #   • 2xx/3xx/4xx → el sitio responde → deploy OK
       #   • 5xx o 000 (sin respuesta) → algo se rompió → el job falla
-      # Si falla: ssh al VPS → ~/scripts/rollback.sh last
+      # Si falla: Actions → ⏪ Rollback (rollback.yml), o por SSH
+      #           ~/scripts/rollback.sh <entorno> last
       - name: 🌐 Smoke test
         run: |
           sleep 5
@@ -782,7 +791,10 @@ jobs:
           echo "HTTP $CODE ← $SITE_URL"
           if [ "$CODE" -ge 500 ] || [ "$CODE" = "000" ]; then
             echo "❌ El sitio no responde bien tras el deploy"
-            echo "   Rollback: ssh al servidor → ~/backups/$ENV_NAME/ (último backup)"
+            echo "   Restaurar el backup de este deploy:"
+            echo "     • GitHub: Actions → ⏪ Rollback → Entorno: $ENV_NAME · Acción: restore · Backup: last"
+            echo "     • SSH:    ~/scripts/rollback.sh $ENV_NAME last"
+            echo "::error title=Smoke test fallido::$SITE_URL respondió HTTP $CODE. Ejecuta el workflow ⏪ Rollback ($ENV_NAME, restore, last)."
             exit 1
           fi
           echo "🎉 Deploy OK — $(date '+%Y-%m-%d %H:%M:%S')"

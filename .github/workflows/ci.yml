@@ -339,9 +339,6 @@ jobs:
   # Ojo: este job en verde significa "el análisis se subió bien",
   # NO "el código pasó el Quality Gate" (eso lo dice el check de la app).
   #
-  # ⏸ DESACTIVADO hasta configurar SonarCloud para adcomputers
-  #   (sonar-project.properties aún apunta al proyecto de navdyelstore).
-  #   Para activarlo: Settings → Secrets and variables → Actions →
   #   Variables → SONAR_ENABLED = true (y el secret SONAR_CLOUD_TOKEN).
   # ===========================================================
   sonarcloud:
