@@ -5,10 +5,37 @@
 #
 # ¿PARA QUÉ SIRVE?
 #   Busca vulnerabilidades CONOCIDAS (CVEs) en las librerías de
-#   terceros que usa el proyecto: composer.lock, JS empaquetado
-#   (jQuery, Bootstrap...), package-lock.json...
+#   terceros que van DENTRO de lo que desplegamos: JS empaquetado
+#   en el tema hijo y en soluciones-tools (jQuery, Bootstrap, SweetAlert...),
+#   composer.lock / package-lock.json de nuestros plugins...
 #   No revisa TU código (eso lo hace SonarCloud), sino lo que
 #   incluyes de otros.
+#
+# ¿DÓNDE ENCAJA EN EL PIPELINE?
+#
+#   rama de trabajo → dev ──PR──► staging ──PR──► master
+#                      │            │               │
+#   CI (ci.yml)        ✔            ✔ (gate)        ✔ (gate)
+#   OWASP (aquí)       ✔ aviso      ✔ (gate)        ✔ (gate)
+#                                   │               │
+#                          🚀 deploy.yml      🚀 deploy.yml
+#                                   │               │
+#                          🕷️ dast.yml (ZAP)  🕷️ dast.yml (ZAP)
+#
+#   El gate de deploy.yml exige que ESTE workflow esté en verde en el
+#   PR (REQUIRED_WORKFLOWS="CI|OWASP Dependency-Check"). Por eso el
+#   "name:" de abajo no se puede cambiar sin cambiarlo también allí.
+#
+# ¿QUÉ SE ANALIZA? (solo lo nuestro, lo mismo que sube deploy.yml)
+#   www/html/public_html/wp-content/themes/flatsome-child
+#   www/html/public_html/wp-content/plugins/solu-*  (los 4)
+#   www/html/public_html/soluciones-tools
+#   NO se analizan: núcleo de WordPress, Flatsome padre, WooCommerce y
+#   demás plugins de terceros (no los mantenemos nosotros: se actualizan
+#   desde wp-admin y los vigila Wordfence), ni backups/, Resources/,
+#   vendor/ o node_modules/.
+#   Si añades una carpeta a DEPLOY_DIRS en deploy.yml, añádela también
+#   a la lista de --scan de abajo.
 #
 # CONCEPTOS
 #   CVE   → identificador público de una vulnerabilidad conocida
@@ -20,19 +47,21 @@
 #   GHSA  → aviso de seguridad de GitHub (similar a un CVE).
 #
 # ¿CÓMO FUNCIONA?
-#   1. Detecta qué librerías y versiones hay en el repo.
+#   1. Detecta qué librerías y versiones hay en esas carpetas.
 #   2. Las compara con la base de datos de CVEs.
 #   3. Si alguna versión tiene una vulnerabilidad de CVSS ≥ 7 → falla.
 #
 # ¿CUÁNDO CORRE?
-#   • push a dev             → aviso temprano
-#   • pull request → master  → parte del filtro (el gate del deploy
-#                              exige que esté en verde)
-#   • lunes 02:00 UTC        → (domingo 21:00 hora Lima) revisa MASTER,
-#                              lo que está en producción. Detecta CVEs
-#                              publicados DESPUÉS del deploy, aunque no
-#                              hayas cambiado nada de código.
-#   • manual                 → Actions → OWASP Dependency-Check → Run workflow
+#   • push a dev                       → aviso temprano
+#   • pull request → dev/staging/master → parte del filtro (el gate del
+#                                        deploy exige que esté en verde)
+#   • lunes 02:00 UTC                  → (domingo 21:00 hora Lima) revisa
+#                                        MASTER, lo que está en producción.
+#                                        Detecta CVEs publicados DESPUÉS
+#                                        del deploy, aunque no hayas
+#                                        cambiado nada de código.
+#   • manual                           → Actions → OWASP Dependency-Check
+#                                        → Run workflow
 #
 # SI FALLA
 #   1. Descarga el reporte: Actions → la ejecución → Artifacts →
@@ -44,23 +73,27 @@
 #        añádelo a dependency-check-suppressions.xml explicando por qué.
 #
 # REQUISITOS
-#   • Secret NVD_API_KEY (https://nvd.nist.gov/developers/request-an-api-key)
+#   • Secret de REPOSITORIO OWASP_DEPENDECY_CHECK_API
+#     (https://nvd.nist.gov/developers/request-an-api-key)
+#     Settings → Secrets and variables → Actions → Repository secrets
+#   • Archivo dependency-check-suppressions.xml en la raíz del repo
+#     (puede no suprimir nada, pero tiene que existir).
 # =============================================================
 
 name: OWASP Dependency-Check
 
 # ── Disparadores ────────────────────────────────────────────
+#   Mismas ramas de PR que ci.yml, para que el gate de deploy.yml
+#   encuentre este workflow en los PR hacia staging y master.
 #   schedule / cron '0 2 * * 1' → minuto 0, hora 2 (UTC), cualquier día
 #                                 del mes, cualquier mes, día 1 = lunes.
 #   Formato cron: minuto hora día-del-mes mes día-de-la-semana
 #   Nota: GitHub puede retrasar los cron unos minutos u horas.
 on:
   push:
-#    branches: [ dev ]
-    branches: [ otro ]
+    branches: [ dev ]
   pull_request:
-#    branches: [ master ]
-    branches: [ otro ]
+    branches: [ dev, staging, master ]
   schedule:
     - cron: '0 2 * * 1'
   workflow_dispatch:
@@ -77,11 +110,9 @@ jobs:
     name: 🛡️ Scan dependencies
     runs-on: ubuntu-latest
 
-    # Permisos del token automático de GitHub:
-    #   security-events: write → publicar resultados de seguridad
-    #   contents: read         → leer el código
+    # Permisos del token automático de GitHub (mínimo privilegio):
+    #   contents: read → leer el código
     permissions:
-      security-events: write
       contents: read
 
     steps:
@@ -99,47 +130,60 @@ jobs:
           ref: ${{ github.event_name == 'schedule' && 'master' || '' }}
 
       # ── Escaneo ───────────────────────────────────────────
-      # Analiza todo el repositorio (path: '.').
       #   project: nombre que aparece en el reporte
+      #   path:    primera carpeta a analizar (la acción la pasa como --scan)
       #   format: 'ALL' → genera HTML, JSON, XML, CSV, SARIF, JUnit...
       # Argumentos (args):
+      #   --scan <carpeta>            → el resto de carpetas desplegadas
       #   --enableExperimental        → analizadores extra (p. ej. composer.lock)
+      #   --composerSkipDev           → ignora "packages-dev" de composer.lock
+      #                                 (PHPUnit, Mockery...): solo sirven para
+      #                                 los tests y NO se suben al hosting.
       #   --disableOssIndex           → no usa OSS Index (requiere cuenta aparte)
       #   --nvdApiKey                 → clave de la NVD
       #   --failOnCVSS 7              → falla si hay alguna vulnerabilidad ≥ 7
       #   --junitFailOnCVSS 7         → mismo umbral en el reporte JUnit
       #   --nodeAuditSkipDevDependencies   ┐ ignora devDependencies de npm
       #   --nodePackageSkipDevDependencies ┘ (ESLint): no van a producción.
-      #                                      Por esto empezó a fallar en julio
-      #                                      (brace-expansion / js-yaml).
       #   --suppression               → archivo de falsos positivos aceptados
+      #
+      # ⚠ La acción pasa "args" a bash SIN comillas: no escribas comillas
+      #   ni comodines (* o **) aquí; llegarían literales o se expandirían.
+      #   (Por eso se quitaron las comillas de --suppression: el archivo se
+      #   buscaba con las comillas dentro del nombre.)
+      #   Las rutas son relativas a la raíz del repo.
       #
       # JAVA_HOME: la herramienta está hecha en Java; indica dónde está.
       #
       # Nota: esta acción ya trae la base de datos de CVEs dentro de su
       # imagen Docker (se actualiza a diario) y la usa con --noupdate.
-      # Por eso se eliminó el antiguo paso "Cache NVD": nunca guardaba nada.
       #
       # Nota: @main sigue la última versión de la acción. Más adelante
-      # conviene fijarla a una versión concreta (cadena de suministro:
+      # conviene fijarla a un commit concreto (cadena de suministro:
       # si alguien comprometiera esa rama, ejecutarías su código).
       - name: 🛡️ Ejecutar OWASP Dependency-Check
         uses: dependency-check/Dependency-Check_Action@main
         env:
           JAVA_HOME: /opt/jdk
         with:
-          project: 'navdyelstore'
-          path: '.'
+          project: 'adcomputers.com.pe'
+          path: 'www/html/public_html/wp-content/themes/flatsome-child'
           format: 'ALL'
           args: >
+            --scan www/html/public_html/wp-content/plugins/solu-admin-utils
+            --scan www/html/public_html/wp-content/plugins/solu-currencies-exchange-rate
+            --scan www/html/public_html/wp-content/plugins/solu-generate-html
+            --scan www/html/public_html/wp-content/plugins/solu-product-log-history
+            --scan www/html/public_html/soluciones-tools
             --enableExperimental
+            --composerSkipDev
             --disableOssIndex
-            --nvdApiKey ${{ secrets.NVD_API_KEY }}
+            --nvdApiKey ${{ secrets.OWASP_DEPENDECY_CHECK_API }}
             --failOnCVSS 7
             --junitFailOnCVSS 7
             --nodeAuditSkipDevDependencies
             --nodePackageSkipDevDependencies
-            --suppression "dependency-check-suppressions.xml"
+            --suppression dependency-check-suppressions.xml
 
       # ── Guardar el reporte ────────────────────────────────
       # if: always() → se sube SIEMPRE, también si el escaneo falló,

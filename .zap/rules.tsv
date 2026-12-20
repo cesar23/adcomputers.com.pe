@@ -1,0 +1,22 @@
+# .zap/rules.tsv — Alertas de ZAP aceptadas para adcomputers.com.pe
+# =============================================================
+# Lo lee dast.yml (rules_file_name). Formato: 3 columnas separadas
+# por TABULADOR (no espacios):
+#
+#   ID_REGLA<TAB>ACCIÓN<TAB>(motivo / nombre de la regla)
+#
+# ACCIÓN:
+#   IGNORE → no se muestra en el reporte
+#   INFO   → se muestra como informativa
+#   WARN   → se muestra como aviso (por defecto)
+#   FAIL   → hace fallar el escaneo (cuando se active fail_action: true)
+#
+# Las líneas que empiezan por # se ignoran. El ID sale en el reporte
+# de ZAP junto a cada alerta, p. ej.:
+#   10038  Content Security Policy (CSP) Header Not Set
+#   10020  Missing Anti-clickjacking Header
+#   10035  Strict-Transport-Security Header Not Set
+#   10096  Timestamp Disclosure
+#
+# Ejemplo (quita el # y deja TABULADORES entre columnas):
+#10096	IGNORE	(Timestamp Disclosure: falsos positivos de WooCommerce)
