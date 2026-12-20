@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  dependency-check-suppressions.xml — Falsos positivos aceptados de OWASP Dependency-Check
+  =========================================================================================
+  Lo lee security.yml (argumento suppression). Tiene que existir aunque no suprima nada.
+
+  Solo para FALSOS POSITIVOS (la herramienta confundió la librería o el CVE no aplica).
+  Si la vulnerabilidad es real, actualiza la librería en vez de suprimirla.
+
+  Cómo añadir una: en el reporte HTML, cada vulnerabilidad tiene un botón "suppress"
+  que genera el bloque <suppress> listo para copiar aquí. Escribe siempre en <notes>
+  POR QUÉ se suprime y pon fecha de caducidad (until) para revisarlo.
+
+  Ejemplo:
+  <suppress until="2027-06-30Z">
+    <notes>soluciones-tools/js/xxx.js no es la librería "xxx" de npm (falso positivo).</notes>
+    <filePath regex="true">.*soluciones-tools/js/xxx\.js</filePath>
+    <cve>CVE-2026-00000</cve>
+  </suppress>
+-->
+<suppressions xmlns="https://jeremylong.github.io/DependencyCheck/dependency-suppression.1.3.xsd">
+</suppressions>

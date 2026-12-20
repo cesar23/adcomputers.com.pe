@@ -1,0 +1,65 @@
+# zap-full.yaml — Full scan LOCAL (ACTIVO) contra el Docker de adcomputers
+# =============================================================
+# ⚠ SOLO contra adcomputers.local. NUNCA contra staging ni producción.
+#   Envía ataques reales (SQL injection, XSS...): puede dejar pedidos,
+#   comentarios o usuarios basura en la base de datos LOCAL. Haz un
+#   backup de la BD local antes o recréala después.
+#
+# Se ejecuta igual que zap.yaml, cambiando el nombre del plan:
+#
+#   docker run --rm -v "$(pwd)":/zap/wrk/:rw \
+#     --add-host=adcomputers.local:host-gateway \
+#     ghcr.io/zaproxy/zaproxy:stable \
+#     zap.sh -cmd -autorun /zap/wrk/zap-full.yaml
+#
+#   Tarda bastante más (hasta ~30 min). Reporte: zap-reports/reporte-full.html
+# =============================================================
+env:
+  contexts:
+  - name: adcomputers-local
+    urls:
+    - http://adcomputers.local
+    includePaths:
+    - http://adcomputers.local.*
+    excludePaths:
+    - .*wp-login\.php\?action=logout.*
+    - .*/wp-json/.*\?_locale=.*
+  parameters:
+    failOnError: true
+    progressToStdout: true
+jobs:
+- type: passiveScan-config
+  parameters:
+    enableTags: false
+    maxAlertsPerRule: 10
+- type: spider
+  parameters:
+    context: adcomputers-local
+    url: http://adcomputers.local
+    maxDuration: 2
+- type: spiderAjax
+  parameters:
+    context: adcomputers-local
+    url: http://adcomputers.local
+    maxDuration: 3
+    browserId: firefox-headless
+- type: passiveScan-wait
+  parameters:
+    maxDuration: 0
+- type: activeScan
+  parameters:
+    context: adcomputers-local
+    maxScanDurationInMins: 25
+    maxRuleDurationInMins: 3
+- type: outputSummary
+  parameters:
+    format: Long
+    summaryFile: /zap/wrk/zap-reports/zap_out-full.json
+  rules: []
+- type: report
+  parameters:
+    template: traditional-html
+    reportDir: /zap/wrk/zap-reports/
+    reportFile: reporte-full.html
+    reportTitle: ZAP Full scan local — adcomputers.local
+    reportDescription: ''

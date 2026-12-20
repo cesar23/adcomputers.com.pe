@@ -237,8 +237,8 @@ jobs:
           SHA: ${{ github.sha }}                      # merge commit en la rama
           BRANCH: ${{ github.ref_name }}              # staging o master
           # Workflows que deben estar en verde en el PR (separados por |).
-          # Cuando se active security.yml: "CI|OWASP Dependency-Check"
-          REQUIRED_WORKFLOWS: "CI"
+          # Deben coincidir EXACTO con el "name:" de ci.yml y security.yml.
+          REQUIRED_WORKFLOWS: "CI|OWASP Dependency-Check"
           # Check de la app SonarQubeCloud. Solo se exige si la variable
           # de repo SONAR_ENABLED=true (vacío = no se comprueba).
           SONAR_CHECK: ${{ vars.SONAR_ENABLED == 'true' && 'SonarCloud Code Analysis' || '' }}
@@ -430,6 +430,7 @@ jobs:
           HAS_KEY: ${{ secrets.VPS_SSH_KEY != '' }}
           HAS_HOST: ${{ secrets.VPS_HOST != '' }}
           HAS_USER: ${{ secrets.VPS_USER != '' }}
+          HAS_CF: ${{ secrets.CLOUDFLARE_SCAN_TOKEN != '' }}
         run: |
           ERR=0
           echo "🌍 Entorno: $ENV_NAME"
@@ -438,6 +439,7 @@ jobs:
           [ "$HAS_HOST" = "true" ]  && echo "  ✅ VPS_HOST" || { echo "  ❌ Falta el secret VPS_HOST"; ERR=1; }
           [ "$HAS_USER" = "true" ]  && echo "  ✅ VPS_USER" || { echo "  ❌ Falta el secret VPS_USER"; ERR=1; }
           [ "$HAS_KEY" = "true" ]   && echo "  ✅ VPS_SSH_KEY" || { echo "  ❌ Falta el secret VPS_SSH_KEY"; ERR=1; }
+          [ "$HAS_CF" = "true" ]    && echo "  ✅ CLOUDFLARE_SCAN_TOKEN" || { echo "  ❌ Falta el secret CLOUDFLARE_SCAN_TOKEN"; ERR=1; }
           exit $ERR
 
       # ── 1. Descargar el código ─────────────────────────────
@@ -779,22 +781,25 @@ jobs:
       #   -w "%{http_code}" → imprime el código HTTP (200, 301, 500...)
       #   -L           → sigue redirecciones (http → https, etc.)
       #   --max-time 30 → si tarda más de 30 s, se rinde
+      #   -A            → User-Agent propio (Cloudflare bloquea "curl")
+      #   -H x-scan-token → salta el desafío de Cloudflare fuera de PE
+      #                    (secret CLOUDFLARE_SCAN_TOKEN en el Environment)
       # Resultado:
-      #   • 2xx/3xx/4xx → el sitio responde → deploy OK
-      #   • 5xx o 000 (sin respuesta) → algo se rompió → el job falla
+      #   • 2xx/3xx → el sitio responde → deploy OK
+      #   • 4xx/5xx o 000 (sin respuesta) → algo falló → el job falla
       # Si falla: Actions → ⏪ Rollback (rollback.yml), o por SSH
       #           ~/scripts/rollback.sh <entorno> last
       - name: 🌐 Smoke test
+        env:
+          CLOUDFLARE_SCAN_TOKEN: ${{ secrets.CLOUDFLARE_SCAN_TOKEN }}
         run: |
           sleep 5
-          CODE=$(curl -s -o /dev/null -w "%{http_code}" -L --max-time 30 "$SITE_URL")
+          CODE=$(curl -s -o /dev/null -w "%{http_code}" -L --max-time 30 \
+            -A "adcomputers-deploy-smoketest/1.0" \
+            -H "x-scan-token: $CLOUDFLARE_SCAN_TOKEN" "$SITE_URL")
           echo "HTTP $CODE ← $SITE_URL"
-          if [ "$CODE" -ge 500 ] || [ "$CODE" = "000" ]; then
+          if [ "$CODE" -ge 400 ] || [ "$CODE" = "000" ]; then
             echo "❌ El sitio no responde bien tras el deploy"
-            echo "   Restaurar el backup de este deploy:"
-            echo "     • GitHub: Actions → ⏪ Rollback → Entorno: $ENV_NAME · Acción: restore · Backup: last"
-            echo "     • SSH:    ~/scripts/rollback.sh $ENV_NAME last"
-            echo "::error title=Smoke test fallido::$SITE_URL respondió HTTP $CODE. Ejecuta el workflow ⏪ Rollback ($ENV_NAME, restore, last)."
             exit 1
           fi
           echo "🎉 Deploy OK — $(date '+%Y-%m-%d %H:%M:%S')"

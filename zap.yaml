@@ -1,33 +1,68 @@
+# zap.yaml — Plan de ZAP (Automation Framework) para el entorno LOCAL
+# =============================================================
+# ¿DÓNDE ENCAJA?
+#   NO es parte de GitHub Actions. Es el escaneo que corres TÚ contra
+#   el WordPress de Docker (docker compose ... up -d), en tu máquina:
+#
+#     zap.yaml       → baseline local (pasivo)          ← este archivo
+#     zap-full.yaml  → full scan local (ACTIVO, ataques)
+#     dast.yml       → baseline en CI contra staging / producción
+#
+#   El escaneo ACTIVO solo se hace aquí, en local: contra producción
+#   crearía pedidos/usuarios basura y Wordfence bloquearía IPs.
+#
+# CÓMO SE EJECUTA (desde la raíz del repo, en WSL, con Docker levantado):
+#
+#   docker run --rm -v "$(pwd)":/zap/wrk/:rw \
+#     --add-host=adcomputers.local:host-gateway \
+#     ghcr.io/zaproxy/zaproxy:stable \
+#     zap.sh -cmd -autorun /zap/wrk/zap.yaml
+#
+#   --add-host → dentro del contenedor de ZAP, "adcomputers.local" apunta
+#                a tu máquina, donde el contenedor litespeed publica el
+#                puerto 80 (DOMAIN de .env.development). Así WordPress no
+#                redirige a un dominio que ZAP no puede resolver.
+#   Reportes → zap-reports/reporte.html  (añade zap-reports/ a .gitignore)
+#
+#   También puedes abrirlo con el ZAP de escritorio:
+#   Herramientas → Automation Framework → Cargar plan → zap.yaml
+#   (ahí cambia reportDir por una carpeta de tu Windows).
+# =============================================================
 env:
   contexts:
-  - excludePaths: []
-    name: baseline
+  - name: adcomputers-local
     urls:
-    - http://navdyelstore.local
+    - http://adcomputers.local
+    includePaths:
+    - http://adcomputers.local.*
+    excludePaths:
+    - .*wp-login\.php\?action=logout.*
+    - .*/wp-json/.*\?_locale=.*
   parameters:
     failOnError: true
-    progressToStdout: false
+    progressToStdout: true
 jobs:
-- parameters:
+- type: passiveScan-config
+  parameters:
     enableTags: false
     maxAlertsPerRule: 10
-  type: passiveScan-config
-- parameters:
-    maxDuration: 1
-    url: http://navdyelstore.local
-  type: spider
-- parameters:
+- type: spider
+  parameters:
+    context: adcomputers-local
+    url: http://adcomputers.local
+    maxDuration: 2
+- type: passiveScan-wait
+  parameters:
     maxDuration: 0
-  type: passiveScan-wait
-- parameters:
+- type: outputSummary
+  parameters:
     format: Long
-    summaryFile: /home/zap/zap_out.json
+    summaryFile: /zap/wrk/zap-reports/zap_out.json
   rules: []
-  type: outputSummary
-- parameters:
-    reportDescription: ''
-    reportDir: /zap/wrk/
-    reportFile: reporte.html
-    reportTitle: ZAP Scanning Report
+- type: report
+  parameters:
     template: traditional-html
-  type: report
+    reportDir: /zap/wrk/zap-reports/
+    reportFile: reporte.html
+    reportTitle: ZAP Baseline local — adcomputers.local
+    reportDescription: ''

@@ -8,14 +8,24 @@
 #   FUNCIONANDO, desde fuera, como lo haría un visitante o un atacante.
 #
 #   Las 4 capas de seguridad del pipeline:
-#     Gitleaks   → ¿hay secretos en el código?           (antes del deploy)
-#     SonarCloud → ¿mi código tiene fallos?               (antes del deploy)
-#     OWASP DC   → ¿mis librerías tienen CVEs?            (antes del deploy)
-#     ZAP (aquí) → ¿qué responde el servidor en marcha?   (DESPUÉS del deploy)
+#     Gitleaks   → ¿hay secretos en el código?          (ci.yml, antes del deploy)
+#     SonarCloud → ¿mi código tiene fallos?              (ci.yml, antes del deploy)
+#     OWASP DC   → ¿mis librerías tienen CVEs?           (security.yml, antes del deploy)
+#     ZAP (aquí) → ¿qué responde el servidor en marcha?  (DESPUÉS del deploy)
+#
+# ¿DÓNDE ENCAJA EN EL PIPELINE?
+#
+#   dev ──PR──► staging ──► 🚀 deploy.yml ──► 🕷️ ZAP contra staging.adcomputers.com.pe
+#                  │
+#                  └──PR──► master ──► 🚀 deploy.yml ──► 🕷️ ZAP contra adcomputers.com.pe
+#
+#   ZAP corre DESPUÉS del deploy (no lo bloquea): lo que analiza es el
+#   servidor ya actualizado. Si encuentra algo, lo ves en el Issue y lo
+#   corriges en el siguiente ciclo (o haces rollback si es grave).
 #
 #   ZAP encuentra cosas que las otras herramientas NO pueden ver,
-#   porque dependen del servidor (LiteSpeed, .htaccess, plugins), no
-#   de tu código. Por ejemplo:
+#   porque dependen del servidor (LiteSpeed/Apache, .htaccess, plugins,
+#   Cloudflare), no de tu código. Por ejemplo:
 #     • faltan cabeceras de seguridad (Content-Security-Policy,
 #       X-Frame-Options, Strict-Transport-Security...)
 #     • cookies sin las marcas HttpOnly / Secure / SameSite
@@ -25,23 +35,25 @@
 # ¿POR QUÉ "BASELINE" Y NO "FULL SCAN"?
 #   • baseline = escaneo PASIVO: un "spider" recorre los enlaces del
 #     sitio y ZAP OBSERVA las respuestas. No envía ataques.
-#     → Seguro contra producción.
+#     → Seguro contra producción y staging.
 #   • full scan = escaneo ACTIVO: envía ataques reales (SQL injection,
 #     XSS...). En WooCommerce podría crear pedidos o usuarios basura,
 #     llenar formularios de spam o hacer que Wordfence bloquee IPs.
 #     → NUNCA contra producción. Solo con tu ZAP de escritorio contra
-#       el entorno Docker local.
+#       el entorno Docker local (ver zap.yaml en la raíz del repo).
 #
 # ¿CUÁNDO CORRE?
-#   • después de cada deploy EXITOSO a producción
-#   • miércoles 03:00 UTC (= martes 22:00 hora Lima)
-#   • manual → Actions → DAST (OWASP ZAP) → Run workflow
+#   • después de cada deploy EXITOSO (staging → staging, master → producción)
+#   • miércoles 03:00 UTC (= martes 22:00 hora Lima) → producción
+#   • manual → Actions → DAST (OWASP ZAP) → Run workflow → elige entorno
 #
 # ¿QUÉ PRODUCE?
-#   • Un Issue en la pestaña Issues: "ZAP Baseline Report — navdyelstore.it"
+#   • Un Issue por entorno en la pestaña Issues:
+#       "ZAP Baseline Report — adcomputers.com.pe"
+#       "ZAP Baseline Report — staging.adcomputers.com.pe"
 #     que se ACTUALIZA en cada escaneo (ves la evolución sin buscar)
 #   • Reporte HTML/JSON/MD descargable: Actions → la ejecución →
-#     Artifacts → zap_scan
+#     Artifacts → zap-report-<entorno>
 #
 # NIVELES DE ALERTA DE ZAP
 #   High / Medium / Low / Informational
@@ -57,104 +69,81 @@
 # CLOUDFLARE — Cómo deja pasar al escáner (IMPORTANTE)
 # =============================================================
 #
-# EL PROBLEMA (1ª ejecución, 2026-11-25)
+# EL PROBLEMA
 #   Los runners de GitHub están en servidores de EE. UU. (Azure).
-#   La regla 5 de Cloudflare desafía todo lo que no venga de PE/IT,
-#   así que ZAP recibía la página /cdn-cgi/challenge-platform/ y un
-#   403 en la portada: escaneó Cloudflare, NO WordPress.
+#   La regla 5 de Cloudflare desafía todo lo que no venga de PE, así
+#   que sin una "llave" ZAP recibiría la página /cdn-cgi/challenge-platform/
+#   y un 403 en la portada: escanearía Cloudflare, NO WordPress.
 #
-# LA SOLUCIÓN: una "llave" (cabecera secreta)
-#   1. GitHub → Settings → Secrets → Actions → ZAP_SCAN_TOKEN
-#      (valor aleatorio largo:  openssl rand -hex 32)
+# LA SOLUCIÓN: la misma cabecera secreta que usa el smoke test de deploy.yml
+#   1. Secret CLOUDFLARE_SCAN_TOKEN (el mismo valor que ya está en la regla 5).
+#      ⚠ Aquí tiene que ser secret de REPOSITORIO:
+#        Settings → Secrets and variables → Actions → Repository secrets
+#      Este job no usa "environment:" (si lo usara, production pediría
+#      aprobación cada vez), así que NO ve los secrets de los Environments.
+#      Si CLOUDFLARE_SCAN_TOKEN solo existe en staging/production, crea también
+#      uno de repositorio con el MISMO valor.
 #   2. ZAP envía en cada petición:  X-Scan-Token: <ese valor>
 #      (variables ZAP_AUTH_HEADER* del paso de escaneo, más abajo)
-#   3. Cloudflare exceptúa esa cabecera SOLO en la regla 5.
+#   3. Cloudflare exceptúa esa cabecera SOLO en la regla 5:
+#        ... and not any(http.request.headers["x-scan-token"][*] eq "VALOR_DEL_SECRET")
+#      (en Cloudflare el nombre de la cabecera va en minúsculas)
 #
-# REGLA 5 — "Desafío si no es (Perú o Italia)" → Desafío no interactivo
-#   Expresión (Security → Reglas de seguridad → regla 5 → Editar):
-#
-#     (
-#       not ip.geoip.country in {"PE" "IT"} and
-#       not (ip.geoip.asnum eq 15169 and lower(http.user_agent) contains "chrome-lighthouse") and
-#       not (ip.geoip.asnum eq 2635 and http.user_agent contains "WordPress.com") and
-#       not any(http.request.headers["x-scan-token"][*] eq "VALOR_DEL_SECRET")
-#     )
-#
-#   • Solo se añadió la ÚLTIMA línea: "y la petición NO trae la
-#     cabecera secreta". Si la trae → no hay desafío.
-#   • En Cloudflare el nombre de la cabecera va en minúsculas.
-#   • El valor debe ser IDÉNTICO al secret ZAP_SCAN_TOKEN.
-#   • Si cambias el secret, cambia también esta expresión.
-#
-# ¿POR QUÉ EN LA REGLA 5 Y NO EN LA REGLA 1 ("Omitir", la primera)?
+# ¿POR QUÉ EN LA REGLA 5 Y NO EN LA REGLA 1 ("Omitir")?
 #   La regla 1 se salta TODAS las demás. Con la cabecera ahí, ZAP
-#   también se saltaría la regla 3 (bloqueo de /wp-admin, wp-login.php,
-#   xmlrpc.php) y vería un sitio MÁS ABIERTO que un atacante real.
+#   también se saltaría el bloqueo de /wp-admin, wp-login.php,
+#   xmlrpc.php y vería un sitio MÁS ABIERTO que un atacante real.
 #   En la regla 5 solo se salta el desafío: el escaneo es realista
 #   (los 403 de /wp-admin que verás en el reporte son CORRECTOS).
 #
-# LÍMITE DEL PLAN FREE: 5 reglas personalizadas (ya en uso: 5/5).
-#   Por eso la excepción va DENTRO de una regla existente.
+# USER-AGENT
+#   La regla 2 ("Bloquear Bots Malos") bloquea user-agents de
+#   herramientas (por eso el smoke test usa -A "adcomputers-deploy-smoketest/1.0").
+#   ZAP se identifica igual: "adcomputers-zap-baseline/1.0" (cmd_options -z).
 #
-# COMPROBACIÓN AUTOMÁTICA
-#   El último paso de este workflow falla si el reporte contiene
-#   "cdn-cgi/challenge-platform" → señal de que la llave no funcionó
-#   (secret mal copiado, regla sin guardar, valor distinto...).
-#
-# -------------------------------------------------------------
-# OBSERVACIONES SOBRE LAS OTRAS REGLAS (revisión 2026-11-25)
-# -------------------------------------------------------------
-# ⚠ Regla 1 — "Permitir ASN, IPS (Facebook, Namecheap, cronJobs)"
-#   Condición:
-#     (ip.geoip.asnum in {22612} and http.request.uri.query contains "/wp-admin/admin-ajax.php")
-#   NUNCA se cumple: uri.query es solo lo que va DESPUÉS del "?"
-#   (p. ej. "action=xyz"), nunca contiene la ruta.
-#   Consecuencia: si los cron de Namecheap (ASN 22612, fuera de PE/IT)
-#   llaman a admin-ajax.php, la regla 3 los BLOQUEA (está en /wp-admin).
-#   Corrección propuesta (verificar antes en Security → Events si hay
-#   bloqueos de la regla 3 con ASN 22612):
-#     (ip.geoip.asnum in {22612} and http.request.uri.path eq "/wp-admin/admin-ajax.php")
-#
-# ⚠ Regla 2 — "Bloquear Bots Malos"
-#   (http.user_agent contains "Chrome/125.0.6422") bloquea a CUALQUIER
-#   visitante con esa versión de Chrome. Es antigua (riesgo bajo), pero
-#   si se añadió por un bot concreto, es mejor identificarlo por su ASN
-#   o por un texto más específico de su user-agent.
-#
-# ✓ Regla 3 — "Bloquear Rutas sensibles": correcta. xmlrpc.php bloqueado
-#   para todos y /wp-admin, /soluciones-admin, wp-login.php solo PE/IT.
-#
-# ✓ Regla 4 — "Saltear reglas Bots conocidos por ASN": correcta. Verifica
-#   user-agent + ASN (no basta con fingir el user-agent de Googlebot).
+# COMPROBACIONES AUTOMÁTICAS
+#   • ANTES de escanear: una petición de prueba con la cabecera y el
+#     user-agent de ZAP. Si Cloudflare responde ≥ 400 o con desafío, el
+#     job falla en 10 s en lugar de perder 10 min escaneando Cloudflare.
+#   • DESPUÉS: falla si el reporte contiene "cdn-cgi/challenge-platform"
+#     (la llave dejó de funcionar a mitad del escaneo).
 # =============================================================
 
 name: DAST (OWASP ZAP)
 
 # ── Disparadores ────────────────────────────────────────────
 #   workflow_run → corre cuando OTRO workflow termina. Aquí: cuando
-#                  termina "🚀 Deploy WordPress a VPS" en master.
+#                  termina "🚀 Deploy WordPress" en staging o master.
 #                  !! El nombre debe coincidir EXACTO con el "name:" de
 #                  deploy.yml (emoji incluido); si lo cambias allí,
 #                  cámbialo aquí.
 #                  types: [completed] → al terminar, bien o mal (el "if"
 #                  de abajo filtra solo los que terminaron bien).
+#                  ⚠ workflow_run solo funciona cuando dast.yml ya está
+#                  en la rama POR DEFECTO del repositorio.
 #   schedule     → cron '0 3 * * 3' = minuto 0, hora 3 UTC, día 3 = miércoles.
-#   workflow_dispatch → botón "Run workflow".
+#   workflow_dispatch → botón "Run workflow" (eliges el entorno).
 on:
   workflow_run:
-    workflows: ["🚀 Deploy WordPress a VPS"]
+    workflows: ["🚀 Deploy WordPress"]
     types: [completed]
-#    branches: [master]
-    branches: [otro]
+    branches: [staging, master]
   schedule:
     - cron: '0 3 * * 3'
   workflow_dispatch:
+    inputs:
+      entorno:
+        description: 'Entorno a escanear'
+        type: choice
+        options: [production, staging]
+        default: production
 
 # ── Concurrencia ────────────────────────────────────────────
-# Nunca dos escaneos a la vez contra el sitio (duplicaría la carga
+# Nunca dos escaneos a la vez contra el MISMO sitio (duplicaría la carga
 # en el servidor). Si llega otro, ESPERA (no cancela el actual).
+# Un grupo por entorno: "dast-staging" y "dast-production".
 concurrency:
-  group: dast-production
+  group: dast-${{ (github.event.workflow_run.head_branch == 'staging' || inputs.entorno == 'staging') && 'staging' || 'production' }}
   cancel-in-progress: false
 
 jobs:
@@ -171,7 +160,7 @@ jobs:
       github.event.workflow_run.conclusion == 'success'
 
     # Permisos del token automático de GitHub:
-    #   contents: read → leer el repo (para .zap/rules.tsv en el futuro)
+    #   contents: read → leer el repo (.zap/rules.tsv)
     #   issues: write  → crear/actualizar el Issue con el reporte
     permissions:
       contents: read
@@ -179,78 +168,141 @@ jobs:
 
     steps:
 
+      # ── ¿Qué sitio se escanea? ────────────────────────────
+      # Misma correspondencia que deploy.yml:
+      #   staging → https://staging.adcomputers.com.pe/
+      #   master  → https://adcomputers.com.pe/   (environment production)
+      # Origen del dato según el disparador:
+      #   workflow_run      → rama del deploy que terminó (head_branch)
+      #   workflow_dispatch → lo que elegiste en el desplegable
+      #   schedule          → siempre producción
+      - name: 🧭 Elegir sitio
+        id: target
+        env:
+          EVENT: ${{ github.event_name }}
+          RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          INPUT_ENV: ${{ inputs.entorno }}
+        run: |
+          case "$EVENT" in
+            workflow_run)      [ "$RUN_BRANCH" = "staging" ] && ENVIRONMENT=staging || ENVIRONMENT=production ;;
+            workflow_dispatch) ENVIRONMENT="$INPUT_ENV" ;;
+            *)                 ENVIRONMENT=production ;;
+          esac
+          if [ "$ENVIRONMENT" = "staging" ]; then
+            HOST=staging.adcomputers.com.pe; REF=staging
+          else
+            HOST=adcomputers.com.pe;         REF=master
+          fi
+          echo "🌍 $EVENT → $ENVIRONMENT → https://$HOST/ (rama $REF)"
+          {
+            echo "environment=$ENVIRONMENT"
+            echo "host=$HOST"
+            echo "url=https://$HOST/"
+            echo "ref=$REF"
+          } >> "$GITHUB_OUTPUT"
+
       # ── Descargar el repo ─────────────────────────────────
-      # ref: master → lo que está en producción.
-      # Aún no se usa, pero el siguiente paso será añadir el archivo
-      # .zap/rules.tsv para aceptar/ignorar alertas concretas.
+      # La rama que está desplegada en ese entorno, para leer su
+      # .zap/rules.tsv (alertas aceptadas / ignoradas).
       - name: 📥 Checkout
         uses: actions/checkout@v5
         with:
-          ref: master
+          ref: ${{ steps.target.outputs.ref }}
 
-      # ── Escaneo pasivo contra producción ──────────────────
+      # ── ¿Cloudflare nos deja pasar? ───────────────────────
+      # Una sola petición con la misma cabecera y user-agent que usará ZAP.
+      # Falla si falta el secret, si responde ≥ 400 o si devuelve la
+      # página de desafío de Cloudflare.
+      - name: 🔑 Verificar acceso a través de Cloudflare
+        env:
+          CLOUDFLARE_SCAN_TOKEN: ${{ secrets.CLOUDFLARE_SCAN_TOKEN }}
+          URL: ${{ steps.target.outputs.url }}
+        run: |
+          if [ -z "$CLOUDFLARE_SCAN_TOKEN" ]; then
+            echo "❌ Falta el secret de REPOSITORIO CLOUDFLARE_SCAN_TOKEN."
+            echo "   Settings → Secrets and variables → Actions → Repository secrets"
+            exit 1
+          fi
+          CODE=$(curl -s -o page.html -w "%{http_code}" -L --max-time 30 \
+            -A "adcomputers-zap-baseline/1.0" \
+            -H "x-scan-token: $CLOUDFLARE_SCAN_TOKEN" "$URL" || echo "000")
+          echo "HTTP $CODE ← $URL"
+          if grep -q "challenge-platform" page.html 2>/dev/null; then
+            echo "❌ Cloudflare devolvió el desafío: revisa la regla 5 (x-scan-token)."
+            exit 1
+          fi
+          if [ "$CODE" -ge 400 ] || [ "$CODE" = "000" ]; then
+            echo "❌ El sitio no responde bien al escáner (¿regla 2 / Wordfence?)."
+            exit 1
+          fi
+          rm -f page.html
+          echo "✅ Cloudflare deja pasar al escáner"
+
+      # ── Escaneo pasivo ────────────────────────────────────
       # La acción descarga la imagen Docker oficial de ZAP y ejecuta
       # el script "zap-baseline.py" contra la URL indicada.
       #   target              → URL a escanear (la portada; el spider
       #                         sigue los enlaces desde ahí)
+      #   rules_file_name     → alertas aceptadas (IGNORE/WARN/FAIL)
       #   allow_issue_writing → crea/actualiza el Issue con resultados
-      #   issue_title         → título de ese Issue
+      #   issue_title         → título de ese Issue (uno por entorno)
       #   fail_action: false  → el workflow NO falla aunque haya alertas
       #                         (modo informativo, por ahora)
+      #   artifact_name       → la acción sube su propio artefacto; el
+      #                         nuestro (paso siguiente) se llama distinto
       #   cmd_options         → opciones extra del script de ZAP:
       #     -m 3 → el spider explora como máximo 3 minutos
       #     -j   → usa también el "AJAX spider" (un navegador real que
       #            ejecuta JavaScript y encuentra páginas que el spider
       #            normal no ve, típico en WooCommerce)
+      #     -z "-config connection.defaultUserAgent=..." → user-agent
+      #            propio para no chocar con la regla 2 de Cloudflare
       #
       # Si Wordfence limita peticiones, puede bloquear la IP del runner
       # a mitad del escaneo: verías muchos 403 en el reporte.
       #
       # ── Cabecera secreta para pasar Cloudflare ─────────────
-      # Cloudflare desafía a los bots (página /cdn-cgi/challenge-platform)
-      # y devuelve 403: sin esto, ZAP escanea Cloudflare y no tu web.
-      # Estas 3 variables hacen que ZAP añada a CADA petición:
-      #     X-Scan-Token: <valor del secret ZAP_SCAN_TOKEN>
-      # y una regla de Cloudflare (WAF → Custom rules → Skip) deja pasar
-      # las peticiones que traen esa cabecera.
       #   ZAP_AUTH_HEADER       → nombre de la cabecera
       #   ZAP_AUTH_HEADER_VALUE → valor (secreto, nunca en el código)
-      #   ZAP_AUTH_HEADER_SITE  → solo se envía a este dominio
+      #   ZAP_AUTH_HEADER_SITE  → solo se envía a este dominio (no a
+      #                           Google Fonts, CDNs, etc.)
       #
       # ── continue-on-error: true ────────────────────────────
-      # La acción de ZAP falla al SUBIR su propio artefacto ("artifact
-      # name zap_scan is not valid"): es un bug conocido de la acción
-      # (zaproxy/action-baseline #134), no del escaneo. Para que ese
-      # fallo no ponga el job en rojo, se ignora aquí y los reportes se
-      # suben en el paso siguiente con actions/upload-artifact.
+      # Si la subida del artefacto propio de la acción falla (bug conocido,
+      # zaproxy/action-baseline #134), no pone el job en rojo: los reportes
+      # se suben en el paso siguiente con actions/upload-artifact.
       # Si el escaneo en sí falla, no habrá reportes y el paso siguiente
       # sí fallará (if-no-files-found: error).
       - name: 🕷️ OWASP ZAP Baseline Scan
-        uses: zaproxy/action-baseline@v0.13.0
+        id: zap
+        uses: zaproxy/action-baseline@v0.15.0
         continue-on-error: true
         env:
           ZAP_AUTH_HEADER: X-Scan-Token
-          ZAP_AUTH_HEADER_VALUE: ${{ secrets.ZAP_SCAN_TOKEN }}
-          ZAP_AUTH_HEADER_SITE: navdyelstore.it
+          ZAP_AUTH_HEADER_VALUE: ${{ secrets.CLOUDFLARE_SCAN_TOKEN }}
+          ZAP_AUTH_HEADER_SITE: ${{ steps.target.outputs.host }}
         with:
-          target: 'https://navdyelstore.it/'
+          target: ${{ steps.target.outputs.url }}
+          rules_file_name: '.zap/rules.tsv'
           allow_issue_writing: true
-          issue_title: 'ZAP Baseline Report — navdyelstore.it'
+          issue_title: 'ZAP Baseline Report — ${{ steps.target.outputs.host }}'
           fail_action: false
-          cmd_options: '-m 3 -j'
+          artifact_name: 'zap-action-${{ steps.target.outputs.environment }}'
+          cmd_options: '-m 3 -j -z "-config connection.defaultUserAgent=adcomputers-zap-baseline/1.0"'
 
-      # ── Subir los reportes (en lugar de la subida rota de la acción) ──
+      # ── Subir los reportes ────────────────────────────────
       # ZAP deja los reportes en la raíz del workspace:
       #   report_html.html → para abrir en el navegador (el más cómodo)
       #   report_json.json → para procesar con herramientas
       #   report_md.md     → el mismo texto que el Issue
-      # if: always() → se intenta aunque el paso anterior haya fallado.
-      # Dónde verlo: Actions → la ejecución → Artifacts → zap-report
+      # if: → se intenta aunque el escaneo haya fallado, pero no si ni
+      #      siquiera empezó (p. ej. falló la verificación de Cloudflare).
+      # Dónde verlo: Actions → la ejecución → Artifacts → zap-report-<entorno>
       - name: 📤 Subir reportes de ZAP
-        if: always()
+        if: always() && steps.zap.outcome != 'skipped'
         uses: actions/upload-artifact@v6
         with:
-          name: zap-report
+          name: zap-report-${{ steps.target.outputs.environment }}
           path: |
             report_html.html
             report_json.json
@@ -258,16 +310,16 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      # ── ¿Pasó Cloudflare? ──────────────────────────────────
+      # ── ¿Pasó Cloudflare durante todo el escaneo? ─────────
       # Si ZAP recibió el desafío de Cloudflare, el reporte contiene
       # URLs /cdn-cgi/challenge-platform/. En ese caso el escaneo NO
       # analizó tu web y se avisa en rojo para que revises la regla.
       - name: 🔎 Verificar que ZAP llegó a WordPress
-        if: always()
+        if: always() && steps.zap.outcome != 'skipped'
         run: |
           if grep -q "cdn-cgi/challenge-platform" report_md.md 2>/dev/null; then
             echo "❌ ZAP recibió el desafío de Cloudflare: el escaneo NO analizó la web."
-            echo "   Revisa la regla WAF (X-Scan-Token) y el secret ZAP_SCAN_TOKEN."
+            echo "   Revisa la regla 5 (x-scan-token) y el secret CLOUDFLARE_SCAN_TOKEN."
             exit 1
           fi
           echo "✅ ZAP accedió al sitio (sin desafío de Cloudflare)"
