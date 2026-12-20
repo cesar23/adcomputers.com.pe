@@ -46,7 +46,7 @@ jobs:
           args: >
             --enableExperimental
             --disableOssIndex
-            --nvdApiKey ${{ secrets.NVD_API_KEY }}
+            --nvdApiKey ${{ secrets.OWASP_DEPENDECY_CHECK_API }}
             --failOnCVSS 7
             --junitFailOnCVSS 7
             --nodeAuditSkipDevDependencies
